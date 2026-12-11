@@ -1,16 +1,9 @@
-# Current state — 2026-12-11
+# Phase 1 in progress
 
-Phase 0 ownership/workspace qualification is complete. Seven independent repos,
-separate Linux/Windows source checkouts and OS-local build roots are established.
-Both OSes pass the six filesystem/toolchain probes and the14-test context suite.
-Native Windows wrapper regression4/4 and fresh-shell tool activation pass.
-Shared context holds exact revisions, hashes, commands and verification limits.
+P1A native fixture harness and render-comparison tools implemented. Linux candidate passes graph contracts and7 comparator tests; 48/44.1 kHz native callback partitions128/511 are bit-identical and committed WASM comparisons pass provisional1e-5 absolute/1e-6 RMS limits. Read docs/native-harness.md for reproducibility and important limits. Clean committed replay and independent native Windows evidence are tracked in shared context.
 
-No production module is admitted, copied or qualified by this scaffolding. The
-reuse audit and each candidate's licence/interface/real-time checks govern future
-admission. No audio, MIDI, external hosting or production readiness is claimed.
+Pinned Faust2.89.2 matters: an initial2.90.8 experiment failed the bass release comparison. Both failed and corrected evidence are preserved OS-locally. The preparation script refuses the other installed version. Original Studio sources are private feasibility inputs, not publicly licensed module admission.
 
-Next: Phase 1 C++20/Faust native-host feasibility on Windows and Linux before
-application/schema/SDK/module implementation expands. Read the shared context
-current-state and plans/phase1-gates.md; detailed contracts remain module-owned.
-User performs every push. No remotes are configured in this canonical repo.
+miniaudio functional probe supports selected playback/capture/duplex and stop/restart, but device loss, physical recording alignment, live MIDI, dropout/latency and production driver/performance gates remain open. Linux PulseAudio probe used a monitor, not microphone. User will boot real Windows with built-in audio, then obtain Komplete Audio1 tomorrow. Pinned miniaudio lacks ASIO; final adapter remains provisional.
+
+Neon high through signed-in agy -p implemented the comparator in an isolated clone. Coordinator reviewed/simplified scope and reran7 tests. No model APIs, auto integration or push. Phase1 remains incomplete; Phase2 and dependent phases remain gated. Shared context carries Windows resume instructions and latest receipts.

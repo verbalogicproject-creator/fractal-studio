@@ -1,9 +1,7 @@
-# Fractal daw
+# Fractal DAW
 
-Electron/React desktop workspace, authoritative application service, and C++20 native audio host. Phase 1 feasibility precedes application implementation.
+Electron/React desktop workspace and C++20 native audio host, currently in Phase 1 feasibility. No production DAW application is ready.
 
-Phase 0 repository established; no production implementation is claimed.
+Read [AGENTS.md](AGENTS.md), [HANDOFF.md](HANDOFF.md), [Phase 1 execution](docs/phase1.md), and [native harness](docs/native-harness.md). The harness builds generated Faust Kick/Psy Bass/Pro EQ, renders the same graph offline/device playback, and tests absolute-frame scheduling and callback partition independence. [Render comparison](docs/render-comparison.md) uses explicit tolerances.
 
-Read [AGENTS.md](AGENTS.md) and [HANDOFF.md](HANDOFF.md), then the shared context at `../shared-context-and-memory/README.md`.
-
-Local generated dependencies/builds belong outside shared source (see context setup guide). No remote is configured; the user performs pushes. No licence is inferred for source not yet admitted.
+Keep generated dependencies and builds OS-local. Shared context lives at `../shared-context-and-memory/`; Windows resume instructions are there. No remote is configured. User performs every push. No public licence is inferred for privately referenced originals.

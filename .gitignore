@@ -1,3 +1,12 @@
+node_modules/
 .local/
 build/
-node_modules/
+build-*/
+dist/
+artifacts/
+.env
+.env.*
+!.env.example
+*.log
+.context.lock
+.checkpoint.tmp
