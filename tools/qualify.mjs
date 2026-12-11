@@ -22,7 +22,7 @@ const report = { kind: "phase1-harness-qualification", startedAt: new Date().toI
   release: os.release(), arch: os.arch(), cpu: os.cpus()[0]?.model, node: process.version,
   sourceRevision: git("rev-parse", "HEAD"), sourceDirty: git("status", "--porcelain"),
   inputsManifestSha256: hash(path.join(inputs, "manifest.json")), inputs: JSON.parse(fs.readFileSync(path.join(inputs, "manifest.json"))),
-  binaries: Object.fromEntries(["fractal_probe", "fractal_device", "fractal_graph_test"].map((name) => [name, hash(exe(name))])),
+  binaries: Object.fromEntries(["fractal_probe", "fractal_device", "fractal_graph_test", ...(fs.existsSync(exe("fractal_clap_probe")) ? ["fractal_clap_probe"] : [])].map((name) => [name, hash(exe(name))])),
   cmakeCacheSha256: hash(path.join(build, "CMakeCache.txt")), checks: [], passed: false,
   limits: "Fixed prepared mono-instrument fixture, default Pro EQ. Not live MIDI, browser voice-allocation parity, full plugin hosting, physical recording alignment, dropout/latency or production performance qualification. Tolerances 1e-5 absolute/1e-6 RMS are provisional fixture limits, not frozen product policy." };
 function run(label, command, args, stdoutFile) {
@@ -35,7 +35,7 @@ function run(label, command, args, stdoutFile) {
 }
 try {
   run("graph-contract", exe("fractal_graph_test"), []);
-  run("comparator-contract", process.execPath, ["--test", "test/compare-renders.test.mjs"]);
+  run("tooling-contract", process.execPath, ["--test", "test/compare-renders.test.mjs", "test/plugin-supervisor.test.mjs"]);
   for (const rate of [48000, 44100]) {
     const events = path.join(output, `events-${rate}.json`);
     run(`fixture-${rate}`, exe("fractal_probe"), ["fixture", String(rate)], events);
