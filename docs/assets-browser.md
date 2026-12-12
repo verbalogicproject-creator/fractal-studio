@@ -17,6 +17,9 @@ Mixer preview remains on [port 5244](http://127.0.0.1:5244).
   The rack and Playlist file pickers accept the same formats. An import past
   the arrangement end opens a choice to extend to the next bar boundary or
   trim the clip. Cancel leaves the project and collected media untouched.
+- Right-click an asset and choose **Analyse tempo and key**. The status bar
+  shows estimates from the first 15 seconds, or the full file when shorter.
+  Analysis does not apply tempo or stretch to the clip.
 - Right-click a Mixer strip, effect name, or send. Strip and send resets use
   unity strip gain, centered pan and a 25% send gain. Host bypass keeps effect
   settings and automation, removes the insert from signal processing and
@@ -31,7 +34,8 @@ and archive size limits apply. The original library is read-only from the
 browser. Project Media continues to work with the library disconnected.
 
 The live MCP tools are `fractal.live.assets.list`,
-`fractal.live.assets.import_rack` and `fractal.live.assets.place`.
+`fractal.live.assets.import_rack`, `fractal.live.assets.place` and
+`fractal.live.assets.analyse`.
 Mixer edits are available through the shared command registry.
 
 Linux verification covered the actual library, browser audition during
@@ -41,6 +45,8 @@ rejection, undo, Playlist placement and stdio MCP. A collected project
 reopened with an unavailable asset root and produced a byte-identical WAV.
 Mixer tests verified native bypass, exact restoration on enable, shared
 settings and undo. 55 contract tests passed. The file pickers collected MP3 as PCM, and Cancel, Trim, Extend and Undo
-passed in the browser. Manual listening, sustained playback and Windows remain open.
+passed in the browser. Tempo/key analysis recovered 145 BPM and C major in
+a synthetic fixture and was verified from the browser and stdio MCP.
+Manual listening, sustained playback and Windows remain open.
 
 Listening files are in `~/Downloads/Fractal-Assets-Browser`.
