@@ -2,6 +2,22 @@
 
 Prepared from the approved baseline Phase2 and execution roadmap. This is the implementation map, not evidence that production contracts exist. Linux Phase1 software closeout is complete; Windows/physical recording follow-ups remain deferred. D2 owner decisions: ordinary copies/repeats share pattern content; Make unique forks notes while sharing sound/mixer; duplicate sound+effects is explicit; automation starts with explicit Record arm, Read and Touch. Broader workspace interaction acceptance is recorded separately in shared context.
 
+## Platform scope and Windows handoff
+
+Phase2 implementation and verification run on Linux only. Keep the shared project format, command contracts, paths and package boundaries portable. Do not launch Windows/VM work or count Windows tests as passed from Linux results. Windows-specific implementation and native qualification run at the next physical Windows boot.
+
+At each completed Phase2 slice, update shared `windows-resume.md` with the exact source revision, dependency/runtime requirements, replay commands/fixtures, expected behavior and explicitly unverified Windows items. Record filesystem replacement/path/case behavior and stdio process/notification checks that need native replay. Reuse the documented OS-local setup; the old Phase1 source bundle is historical and must not be presented as current Phase2 source. Preserve all deferred Phase1 Windows checks. This is a checkpoint update, not per-tool-call documentation.
+
+## Note range and piano-roll phase allocation
+
+Owner requirement: a seven-octave piano roll with editable pitches throughout, rather than only C2. Recommended allocation follows the existing model → engine → workspace sequence:
+
+- Phase2: represent MIDI note pitch as an integer0..127, independent of octave-label conventions or viewport range. Note commands create/change pitch, start, duration and velocity; validation, preview, atomic undo/redo, independent-pattern behavior, persistence and deterministic replay cover low/middle/high pitches, including black-key pitches. GUI and MCP use those same contracts. Never encode C2 as the only editable pitch or cap project data to the seven-octave viewport.
+- Phase4: deliver pitched notes through the native engine with correct onset/duration/release and live/offline behavior; module-specific playable ranges remain explicit. This does not promise every instrument generates every pitch.
+- Phase5: build the actual seven-octave editable piano roll (84 semitone rows) with drawing, selecting, moving/transposing, resizing, deleting, velocity editing, snapping and vertical scroll/zoom. Every pitch row in that range supports editing. The seven-octave range need not fit onscreen at once; initial register and octave-label presentation are workspace decisions. Save/reopen and undo through the Phase2 commands, with engine/listening checks when connected.
+
+The current prototype's single editable C2 row remains a declared simulation limit. Expanding it is not a Phase2 implementation task or a prerequisite for reviewing the already-prototyped pattern/source/mixer relationships. This phase allocation is the coordinator's recommendation for owner review; the seven-octave/all-pitch requirement itself is recorded now.
+
 ## Build sequence
 
 1. A DOM-free project package: independently versioned Fractal envelope, deterministic runtime validation, portable identifiers/media references, explicit migration boundary. Separate sources, note patterns, arrangement placements/lanes and mixer channels; ordered insert instances, groups/returns/master, notes/audio/automation, tempo/meter/sections/loop/end. Module/plugin state and missing-resource identities stay data, not executable metadata. Non-musical workspace selection/layout is separate. Use existing Studio semantics as reviewed reference; no dependency on Studio apps/data and no wholesale source import.
@@ -12,6 +28,6 @@ Prepared from the approved baseline Phase2 and execution roadmap. This is the im
 
 ## Acceptance
 
-GUI-independent contracts create a project, edit notes/routing/automation, undo/redo, preview without mutation, save/reopen and replay deterministically. Test independent versus linked patterns, shared sound versus explicit cloning, ordered effect identities, stale/conflicting clients, idempotent retry versus key reuse, atomic rollback, history/recent-context separation, migrations/malformed resources, subscriber notification and job lifecycle. Exercise the same edits through direct application calls and the stdio adapter. Tests assert behavior, not measured CPU/levels.
+GUI-independent contracts create a project, edit notes/routing/automation, undo/redo, preview without mutation, save/reopen and replay deterministically. Include note pitch/duration/velocity edits across the MIDI range, not only C2. Test independent versus linked patterns, shared sound versus explicit cloning, ordered effect identities, stale/conflicting clients, idempotent retry versus key reuse, atomic rollback, history/recent-context separation, migrations/malformed resources, subscriber notification and job lifecycle. Exercise the same edits through direct application calls and the stdio adapter. Tests assert behavior, not measured CPU/levels.
 
 No production audio/editor/recording claim follows from these contracts. Read/Touch engine takeover is implemented/tested when automation delivery arrives; latch, overlap resolution and loop recording require later explicit behavior decisions. Never silently choose a winner for competing automation.
