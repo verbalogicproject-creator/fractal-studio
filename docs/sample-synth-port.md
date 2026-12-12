@@ -25,3 +25,15 @@ Next: build the sample processor and resource owner in an independent candidate;
 exercise stereo/mono, sample rate, zones/velocity, loop/reverse, missing/cancel,
 voices, partition and callback tests against Studio references before integration.
 No SampleSynth readiness, admission or user listening is claimed by this probe.
+
+## Resident WAV preparation
+
+`packages/engine/resident-wav.ts` adapts Studio PCM decoding for the Fractal
+control plane. It validates chunk sizes, mono/stereo alignment, sample rate,
+file/duration limits, SHA-256 identity and finite float samples. The companion
+store collects verified bytes by hash with atomic creation and validates the
+checksum on reopen. Concurrent imports of the same file share its stored bytes.
+This is the common preparation path for Sample Synth and Kick click layers.
+Linux regressions cover stereo PCM, signed 24-bit mono, truncated and nonfinite
+inputs, duplicate collection and changed bytes. Next connect the prepared buffers
+to the native Faust Soundfile lifetime and add instrument/playback checks.

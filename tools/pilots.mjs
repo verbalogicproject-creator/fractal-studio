@@ -88,6 +88,6 @@ if (operation === "verify") {
 } else {
   const projectTests = resolve(workspace, "daw/packages/project/test");
   const tests = (await readdir(projectTests)).filter(p => p.endsWith(".test.ts")).sort().map(p => resolve(projectTests, p));
-  tests.push(resolve(workspace, "daw/packages/engine/compile-project.test.ts"), resolve(workspace, "module-sdk/test/contracts.test.ts"), resolve(workspace, "module-sdk/integration/application.test.mjs"), resolve(workspace, "module-sdk/integration/faces.test.mjs"), resolve(workspace, "module-sdk/test/input-pins.test.mjs"));
+  tests.push(resolve(workspace, "daw/packages/engine/resident-wav.test.ts"), resolve(workspace, "daw/packages/engine/compile-project.test.ts"), resolve(workspace, "module-sdk/test/contracts.test.ts"), resolve(workspace, "module-sdk/integration/application.test.mjs"), resolve(workspace, "module-sdk/integration/faces.test.mjs"), resolve(workspace, "module-sdk/test/input-pins.test.mjs"));
   run(process.execPath, ["--test", "--test-concurrency=1", ...tests]);
 }
