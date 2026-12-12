@@ -1,4 +1,11 @@
-# A19 Space 3D and longer-arrangement trial
+# A19 FM Synth Pro trial
+
+[Port 5216](http://127.0.0.1:5216) runs the 16-bar demo with two FM Synth Pro
+instruments alongside the existing numbered FX strips, Playlist WAVs and
+Space 3D return. Read the [FM integration guide](docs/a19-fm-preview.md).
+Streaming and pitch-preserving stretch remain the arrangement work.
+
+## A19 Space 3D and longer-arrangement trial
 
 [Port 5214](http://127.0.0.1:5214) runs a 16-bar Intro, Main and Break demo.
 The [Space 3D return guide](docs/a19-space-return.md) covers the shared send

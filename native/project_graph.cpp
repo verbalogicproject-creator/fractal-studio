@@ -41,6 +41,12 @@
 #include "FractalSpace3dDSP.h"
 #endif
 
+#ifdef FRACTAL_FM_SYNTH
+#undef FAUSTCLASS
+#include "FractalFmDSP.h"
+#include "fm_chorus.hpp"
+#endif
+
 namespace fractal::project {
 namespace {
 constexpr int quantum=16, voices=16;
@@ -84,7 +90,15 @@ struct Voice {
   std::array<float,quantum> left{},right{};
   bool awake=false; int quiet=0;
 };
-struct Node { bool instrument; int mixer; std::vector<std::unique_ptr<Voice>> voices; };
+struct Node {
+  bool instrument;
+  int mixer;
+  std::vector<std::unique_ptr<Voice>> voices;
+#ifdef FRACTAL_FM_SYNTH
+  std::unique_ptr<fractal::fm::StereoChorus> chorus;
+  Control chorusControl{0.0f, 0.0f, false};
+#endif
+};
 struct Buffer { std::array<float,quantum> left{},right{}; };
 #ifdef FRACTAL_SAMPLE_SYNTH
 struct PreparedClip {
@@ -271,14 +285,26 @@ struct Graph::Impl {
 #ifdef FRACTAL_SAMPLE_SYNTH
         ||instance.module=="studio.synth.samplesynth"
 #endif
+#ifdef FRACTAL_FM_SYNTH
+        ||instance.module=="studio.synth.fm"
+#endif
         ;
       require(instrument||effect(instance.module),"Unsupported module");
 #ifdef FRACTAL_SAMPLE_SYNTH
       const bool sampler = instance.module=="studio.synth.samplesynth";
       if(sampler && !resources.contains(instance.samplePath)) resources.emplace(instance.samplePath,loadResident(instance.samplePath,sampleBudget));
 #endif
+#ifdef FRACTAL_FM_SYNTH
+      const bool fm = instance.module=="studio.synth.fm";
+      const int voiceCount = fm ? 8 : (instrument ? voices : 1);
+#else
+      const int voiceCount = instrument ? voices : 1;
+#endif
       Node node{instrument,instance.mixer,{}};
-      for(int v=0;v<(instrument?voices:1);++v) {
+#ifdef FRACTAL_FM_SYNTH
+      if(fm) { node.chorus=std::make_unique<fractal::fm::StereoChorus>(); node.chorus->init(48000); }
+#endif
+      for(int v=0;v<voiceCount;++v) {
         auto voice=std::make_unique<Voice>();
         if(instance.module=="studio.synth.kick")voice->processor=std::make_unique<KickDSP>();
         else if(instance.module=="studio.synth.psybass")voice->processor=std::make_unique<BassDSP>();
@@ -287,6 +313,9 @@ struct Graph::Impl {
 #endif
 #ifdef FRACTAL_SAMPLE_SYNTH
         else if(sampler)voice->processor=std::make_unique<ResidentSampleDSP>();
+#endif
+#ifdef FRACTAL_FM_SYNTH
+        else if(fm)voice->processor=std::make_unique<FractalFmDSP>();
 #endif
 #ifdef FRACTAL_MIX_EFFECTS
         else if(instance.module=="studio.synth.delay")voice->processor=std::make_unique<FractalDelayDSP>();
@@ -312,6 +341,13 @@ struct Graph::Impl {
     for(const auto& e:p.events) {
       require(e.instance>=0&&e.instance<int(nodes.size())&&e.frame<frames&&std::isfinite(e.value),"Invalid event");
       auto& node=nodes[e.instance];require(e.voice>=-1&&e.voice<int(node.voices.size()),"Invalid voice");
+#ifdef FRACTAL_FM_SYNTH
+      if(node.chorus&&e.parameter=="chorus") {
+        require(e.value>=0.0f&&e.value<=1.0f,"Unknown/out-of-range parameter");
+        changes.push_back({e.frame,&node.chorus->mix,&node.chorusControl,e.value,nullptr,false});
+        continue;
+      }
+#endif
       for(int v=0;v<int(node.voices.size());++v)if(e.voice<0||e.voice==v) {
         auto& voice=*node.voices[v];int index=voice.ui.getParamIndex(e.parameter.c_str());
         require(index>=0&&e.value>=voice.ui.getParamMin(index)&&e.value<=voice.ui.getParamMax(index),"Unknown/out-of-range parameter");
@@ -350,11 +386,26 @@ struct Graph::Impl {
       clip->mix(b,generated,through);
     }
 #endif
-    for(auto& node:nodes)if(node.instrument)for(auto& ptr:node.voices) {
-      auto& v=*ptr;if(!v.awake)continue;float* out[]{v.left.data(),v.right.data()};v.processor->compute(n,nullptr,out);
-      auto& b=mixers[node.mixer].inputDelay?sources[node.mixer]:buffers[node.mixer];for(int i=0;i<n;++i){b.left[i]+=v.left[i];b.right[i]+=v.right[i];}
-      // Silence sleeping remains deferred: held low-level voices must not be
-      // truncated by a guessed threshold. Work stays bounded to16voices/source.
+    for(auto& node:nodes)if(node.instrument) {
+      auto& b=mixers[node.mixer].inputDelay?sources[node.mixer]:buffers[node.mixer];
+#ifdef FRACTAL_FM_SYNTH
+      if(node.chorus) {
+        Buffer local{};
+        for(auto& ptr:node.voices) {
+          auto& v=*ptr;if(!v.awake)continue;float* out[]{v.left.data(),v.right.data()};v.processor->compute(n,nullptr,out);
+          for(int i=0;i<n;++i){local.left[i]+=v.left[i];local.right[i]+=v.right[i];}
+        }
+        node.chorus->process(local.left.data(),local.right.data(),n);
+        for(int i=0;i<n;++i){b.left[i]+=local.left[i];b.right[i]+=local.right[i];}
+        continue;
+      }
+#endif
+      for(auto& ptr:node.voices) {
+        auto& v=*ptr;if(!v.awake)continue;float* out[]{v.left.data(),v.right.data()};v.processor->compute(n,nullptr,out);
+        for(int i=0;i<n;++i){b.left[i]+=v.left[i];b.right[i]+=v.right[i];}
+        // Silence sleeping remains deferred: held low-level voices must not be
+        // truncated by a guessed threshold. Work stays bounded to16voices/source.
+      }
     }
     for(std::size_t index=0;index<mixers.size();++index) {
       const auto& m=mixers[index]; auto& b=buffers[index]; auto& route=routing[index];
@@ -390,7 +441,16 @@ bool Graph::enqueue(const std::string& instance,const std::vector<std::pair<std:
   if(found==s.identities.end()||parameters.empty()||parameters.size()>128)return false;
   auto& node=s.nodes[std::size_t(found-s.identities.begin())];std::vector<Impl::Live> pending;
   pending.reserve(parameters.size()*node.voices.size());
-  for(const auto& [parameter,value]:parameters)for(auto& v:node.voices){const int index=v->ui.getParamIndex(parameter.c_str());if(index<0||(delivery!=Delivery::release&&(!std::isfinite(value)||value<v->ui.getParamMin(index)||value>v->ui.getParamMax(index))))return false;pending.push_back({v->ui.getParamZone(index),&v->controls[index],value,delivery});}
+  for(const auto& [parameter,value]:parameters) {
+#ifdef FRACTAL_FM_SYNTH
+    if(node.chorus&&parameter=="chorus") {
+      if(delivery!=Delivery::release&&(!std::isfinite(value)||value<0.0f||value>1.0f))return false;
+      pending.push_back({&node.chorus->mix,&node.chorusControl,value,delivery});
+      continue;
+    }
+#endif
+    for(auto& v:node.voices){const int index=v->ui.getParamIndex(parameter.c_str());if(index<0||(delivery!=Delivery::release&&(!std::isfinite(value)||value<v->ui.getParamMin(index)||value>v->ui.getParamMax(index))))return false;pending.push_back({v->ui.getParamZone(index),&v->controls[index],value,delivery});}
+  }
   auto cursor=s.head.load(std::memory_order_relaxed);const auto tail=s.tail.load(std::memory_order_acquire);
   const auto free=(tail+Impl::capacity-cursor-1)%Impl::capacity;
   if(pending.size()>free)return false;
@@ -399,14 +459,24 @@ bool Graph::enqueue(const std::string& instance,const std::vector<std::pair<std:
 }
 void Graph::rewind() noexcept {
   auto& s=*impl_;
-  for(auto& node:s.nodes)for(auto& ptr:node.voices){
-    auto& voice=*ptr;
-    voice.processor->instanceClear();
-    voice.awake=!node.instrument;voice.quiet=0;
-    for(std::size_t index=0;index<voice.controls.size();++index){
-      auto& control=voice.controls[index];
-      control.scheduled=control.initial;control.held=false;
-      *voice.ui.getParamZone(int(index))=control.initial;
+  for(auto& node:s.nodes) {
+#ifdef FRACTAL_FM_SYNTH
+    if(node.chorus) {
+      node.chorus->clear();
+      node.chorus->mix=node.chorusControl.initial;
+      node.chorusControl.scheduled=node.chorusControl.initial;
+      node.chorusControl.held=false;
+    }
+#endif
+    for(auto& ptr:node.voices){
+      auto& voice=*ptr;
+      voice.processor->instanceClear();
+      voice.awake=!node.instrument;voice.quiet=0;
+      for(std::size_t index=0;index<voice.controls.size();++index){
+        auto& control=voice.controls[index];
+        control.scheduled=control.initial;control.held=false;
+        *voice.ui.getParamZone(int(index))=control.initial;
+      }
     }
   }
   for(auto& route:s.routing) {

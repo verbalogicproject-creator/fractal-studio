@@ -18,7 +18,7 @@ export interface PreparedPlan {
 }
 const audioEffects = new Set(["studio.synth.proeq", "studio.synth.delay", "studio.synth.profilter", "studio.synth.space3d"]);
 const effectLatency = (module: string) => module === "studio.synth.profilter" ? 7 : 0;
-const supported = new Set(["studio.synth.kick", "studio.synth.psybass", "studio.synth.proeq", "studio.synth.samplesynth"]);
+const supported = new Set(["studio.synth.kick", "studio.synth.psybass", "studio.synth.proeq", "studio.synth.samplesynth", "studio.synth.fm"]);
 function require(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
 export function compileProject(value: Project, catalogue: Catalogue, tailSeconds = 1, samplePaths: ReadonlyMap<string, string> = new Map()): PreparedPlan {
   const p = validateProject(value);
@@ -96,7 +96,10 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
       timeline.tracks.find(track => track.id === note.sourceId)!.notes = [...timeline.tracks.find(track => track.id === note.sourceId)!.notes, { id: `${clip.id}:${note.id}`, time: (clip.start + start - clip.offset) / PPQ, duration: (end - start) / PPQ, pitch: note.pitch, velocity: note.velocity }];
     }
   }
-  const allocation = new Map(p.sources.map(s => [s.id, { held: new Map<string, number>(), last: Array(16).fill(-1) as number[], count: 0, retrig: Array(16).fill(0) as number[] }]));
+  const allocation = new Map(p.sources.map(s => {
+    const voices = s.instrument.moduleId === "studio.synth.fm" ? 8 : 16;
+    return [s.id, { held: new Map<string, number>(), last: Array(voices).fill(-1) as number[], count: 0, retrig: Array(voices).fill(0) as number[], released: Array(voices).fill(-1) as number[] }];
+  }));
   // Envelope inputs follow the same note edges as audio fed to the filter.
   const noteFilters = new Map(p.sources.map(source => {
     const index = mixerIndices.get(source.mixerId)!;
@@ -135,18 +138,34 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
     }
     if (e.kind === "off") {
       const voice = state.held.get(e.noteId); if (voice === undefined) continue;
-      events.push({ frame, instance, voice, parameter: "gate", value: 0 }); state.held.delete(e.noteId);
+      events.push({ frame, instance, voice, parameter: "gate", value: 0 });
+      state.released[voice] = frame; state.held.delete(e.noteId);
     } else {
       const available = state.last.map((last, voice) => ({ last, voice })).filter(v => ![...state.held.values()].includes(v.voice)).sort((a, b) => a.last - b.last || a.voice - b.voice);
-      require(available.length > 0, "More than16simultaneous voices: voice stealing not yet qualified");
-      const voice = available[0].voice; state.last[voice] = state.count++; state.held.set(e.noteId, voice);
+      let voice: number;
+      if (available.length > 0) {
+        voice = available[0].voice;
+      } else if (source.instrument.moduleId === "studio.synth.fm") {
+        // FM Synth Pro preserves its 8-voice lifecycle by stealing the oldest held voice.
+        const oldest = [...state.held.entries()].sort((a, b) => state.last[a[1]] - state.last[b[1]] || a[1] - b[1])[0]!;
+        state.held.delete(oldest[0]);
+        voice = oldest[1];
+        events.push({ frame, instance, voice, parameter: "gate", value: 0 });
+        state.released[voice] = frame;
+      } else {
+        require(false, "More than16simultaneous voices: voice stealing not yet qualified");
+      }
+      state.last[voice] = state.count++; state.held.set(e.noteId, voice);
       const definition = definitions.get(source.instrument.id)!;
       const param = (parameter: string, value: number) => { const spec = definition.parameters.find(p => p.id === parameter); require(spec && value >= spec.min && value <= spec.max, `Note outside module ${parameter} range`); events.push({ frame, instance, voice, parameter, value }); };
       // Kick owns its own tune; its inert freq port must not reject musical notes.
       if (source.instrument.moduleId !== "studio.synth.kick") param("freq", 440 * Math.pow(2, (e.pitch - 69) / 12));
       param("gain", e.velocity);
       if (definition.parameters.some(p => p.id === "retrig")) param("retrig", ++state.retrig[voice]);
-      param("gate", 1);
+      if (source.instrument.moduleId === "studio.synth.fm" && state.released[voice] === frame) {
+        // At a steal or same-frame reuse, give the DSP a real low sample before retriggering.
+        if (frame + 1 < frames) events.push({ frame: frame + 1, instance, voice, parameter: "gate", value: 1 });
+      } else param("gate", 1);
     }
   }
   const automation = p.placements.filter(c => c.kind === "automation").sort((a, b) => a.start - b.start);

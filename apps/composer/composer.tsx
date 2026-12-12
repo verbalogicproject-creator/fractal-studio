@@ -8,7 +8,7 @@ import "../../prototypes/workflow/src/styles.css";
 import { Face as KickFace } from "../../../instruments-plugins/kick/editor/index.tsx";
 import { Face as PsyBassFace } from "../../../instruments-plugins/psybass/editor/index.tsx";
 import { Face as ProEqFace } from "../../../instruments-plugins/pro-eq/editor/index.tsx";
-import { createFaceBridge } from "../../../module-sdk/ui/create-bridge.ts";
+import { createFaceBridge, type FactoryPreset } from "../../../module-sdk/ui/create-bridge.ts";
 import { initialState, toNormalized, type EditorHost, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import "../../../module-sdk/ui/kit/kit.css";
 import { snapGrid } from "../../packages/engine/music/grid.ts";
@@ -19,6 +19,7 @@ import { MixerPanel, moduleName } from "./Mixer.tsx";
 import { Face as DelayFace } from "../../../instruments-plugins/delay/editor/index.tsx";
 import { Face as ProFilterFace } from "../../../instruments-plugins/pro-filter/editor/index.tsx";
 import { Face as Space3dFace } from "../../../instruments-plugins/space3d/editor/index.tsx";
+import { Face as FmFace } from "../../../instruments-plugins/fm/editor/index.tsx";
 import { Playlist } from "./Playlist.tsx";
 import { TimeMarks, useTimeMarks, useWidth, type Placement, type TimeRange } from "./Timeline.tsx";
 import { barAt } from "../../packages/engine/musical-grid.ts";
@@ -26,8 +27,8 @@ import { MAX_FX_CHANNEL, mixerChannelNumbers, type Project, type Module, type No
 import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
 
-type State = { kickCurves?: boolean; samples?: boolean; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; looping?: boolean; loopUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: { recent: { sequence: number; controlId: string; status: string }[] } };
-const rackInstruments = [{ id: "studio.synth.kick", name: "Kick" }, { id: "studio.synth.psybass", name: "Psy Bass" }];
+type State = { kickCurves?: boolean; samples?: boolean; presets?: Record<string, FactoryPreset[]>; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; looping?: boolean; loopUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: { recent: { sequence: number; controlId: string; status: string }[] } };
+const rackInstruments = [{ id: "studio.synth.kick", name: "Kick" }, { id: "studio.synth.psybass", name: "Psy Bass" }, { id: "studio.synth.fm", name: "FM Synth Pro" }];
 
 type MenuAction = { label: string; run: () => void; disabled?: boolean };
 type Menu = { x: number; y: number; title: string; actions: MenuAction[]; anchor: HTMLElement };
@@ -135,7 +136,7 @@ function ModuleEditor({ instance, definition, state, refresh, send, problem, ope
         await send([{ type: "instance.parameters", args: { instanceId: edit.instanceId, values: Object.entries(edit.values).map(([parameterId, value]) => ({ parameterId, value })) } }], "Module parameter gesture", edit.expectedRevision, edit.key);
       },
     };
-    const adapter = createFaceBridge(instance.id, definition, host, problem);
+    const adapter = createFaceBridge(instance.id, definition, host, problem, undefined, state.current.presets?.[definition.id] ?? []);
     const permitted = (id: string) => definition.parameters.some(spec => spec.id === id && spec.automation && spec.owner !== "host");
     adapter.bridge.menu = {
       items(id) {
@@ -155,6 +156,7 @@ function ModuleEditor({ instance, definition, state, refresh, send, problem, ope
   const faces = {
     "studio.synth.kick": KickFace, "studio.synth.psybass": PsyBassFace, "studio.synth.proeq": ProEqFace,
     "studio.synth.delay": DelayFace, "studio.synth.profilter": ProFilterFace, "studio.synth.space3d": Space3dFace,
+    "studio.synth.fm": FmFace,
   };
   const Face = faces[definition.id as keyof typeof faces];
   if (!Face) return <p>Module editor unavailable.</p>;
@@ -254,7 +256,7 @@ function Composer({ initial }: { initial: State }) {
   function toggleStep(sourceId: string, step: number) {
     if (!pattern) return; const existing = pattern.notes.find(n => n.sourceId === sourceId && n.start === step * 240);
     const moduleId = p.sources.find(item => item.id === sourceId)?.instrument.moduleId;
-    const pitch = moduleId === "studio.synth.kick" ? 36 : moduleId === "studio.synth.samplesynth" ? 60 : 31;
+    const pitch = moduleId === "studio.synth.kick" ? 36 : (moduleId === "studio.synth.samplesynth" || moduleId === "studio.synth.fm") ? 60 : 31;
     invoke(() => send(existing ? [{ type: "note.remove", args: { noteId: existing.id } }] : [{ type: "note.add", args: { patternId: pattern.id, note: { id: uid("note"), sourceId, start: step * 240, duration: 220, pitch, velocity: .8 } } }], "Toggle step"));
   }
   async function addRackInstrument(moduleId: string) {
@@ -267,13 +269,15 @@ function Composer({ initial }: { initial: State }) {
     const id = uid("source"), mixerId = uid("mix"), instanceId = uid("instrument");
     const master = p.mixers.find(item => item.kind === "master")!;
     await send([
-      { type: "mixer.add", args: { id: mixerId, name, kind: "channel", outputId: master.id, gain: .7, pan: 0,
+      { type: "mixer.add", args: { id: mixerId, name, kind: "channel", outputId: master.id, gain: moduleId === "studio.synth.fm" ? .4 : .7, pan: 0,
         mute: false, solo: false, sends: [], inserts: [] } },
       { type: "source.add", args: { id, name, mixerId, instrument: { id: instanceId, kind: "builtin",
         moduleId, version: definition.release, stateVersion: definition.stateVersion, state: initialState(definition), availability: "available" } } },
       { type: "instance.parameters", args: { instanceId, values: moduleId === "studio.synth.kick"
         ? [{ parameterId: "level", value: -12 }]
-        : [{ parameterId: "level", value: -18 }, { parameterId: "sync", value: 1 }] } },
+        : moduleId === "studio.synth.fm"
+          ? [{ parameterId: "level", value: -8 }]
+          : [{ parameterId: "level", value: -18 }, { parameterId: "sync", value: 1 }] } },
     ], `Add ${name}`, p.revision);
     setSource(id); setNote(""); setEditor(instanceId);
   }

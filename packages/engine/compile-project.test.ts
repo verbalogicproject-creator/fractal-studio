@@ -115,3 +115,35 @@ test("Playlist WAV follows the numbered strip and uses a bounded native audio pl
   assert.match(encodePlan(plan), /^FRACTAL_PLAN 4 48000 /);
   assert.match(encodePlan(plan), /"\/prepared\/fixture\.f32" 0 9931 29793 6000\n$/);
 });
+
+test("FM Synth Pro preserves 8-voice allocation, oldest-voice stealing, and chorus parameter", async () => {
+  const { app, catalogue } = await fixture(), project = app.snapshot();
+  const fmDef = JSON.parse(await readFile(new URL("../../../instruments-plugins/fm/definition.json", import.meta.url), "utf8"));
+  catalogue.register(fmDef);
+  const state = initialState(fmDef);
+  state.params.chorus = 0.45;
+  project.sources.push({
+    id: "fm", name: "FM Synth Pro", mixerId: "master",
+    instrument: { id: "fmDSP", kind: "builtin", moduleId: fmDef.id, version: fmDef.release, stateVersion: fmDef.stateVersion, state, availability: "available" },
+  });
+  project.patterns[0].notes = [
+    ...Array.from({ length: 8 }, (_, i) => ({ id: `fmv${i}`, sourceId: "fm", start: 0, duration: 960, pitch: 48 + i, velocity: .8 })),
+    { id: "fmv8", sourceId: "fm", start: 240, duration: 480, pitch: 72, velocity: .9 },
+  ];
+  const plan = compileProject(project, catalogue);
+  const fmIdx = plan.instances.findIndex(i => i.id === "fmDSP");
+  assert.ok(fmIdx >= 0);
+  const fmEvents = plan.events.filter(e => e.instance === fmIdx);
+  assert.equal(fmEvents.find(e => e.frame === 0 && e.parameter === "chorus")?.value, 0.45);
+  const voiceOns = fmEvents.filter(e => e.parameter === "gate" && e.value === 1);
+  assert.equal(voiceOns.length, 18); // 9 notes across 2 placements
+  assert.ok(voiceOns.every(e => e.voice >= 0 && e.voice < 8));
+  // 9th note in first placement steals voice 0 with a 1-frame gate-off retrigger edge
+  const ninth = voiceOns[8]!;
+  assert.equal(ninth.frame, 4967);
+  assert.equal(ninth.voice, 0);
+  assert.ok(fmEvents.some(e => e.voice === 0 && e.parameter === "gate" && e.value === 0 && e.frame === ninth.frame - 1));
+  project.patterns[0].notes[8].start = 0;
+  const firstVoiceGate = compileProject(project, catalogue).events.filter(e => e.instance === fmIdx && e.voice === 0 && e.parameter === "gate");
+  assert.deepEqual(firstVoiceGate.filter(e => e.frame < 2).map(e => [e.frame, e.value]), [[0, 1], [0, 0], [1, 1]]);
+});

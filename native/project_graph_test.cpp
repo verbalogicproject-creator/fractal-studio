@@ -79,5 +79,64 @@ int main()try{
     check(echo==render(wet,17),"Delay return changed with callback partition");
   }
 #endif
+#ifdef FRACTAL_FM_SYNTH_TEST
+  {
+    // 1. 8-voice chord, partition invariance, and 8-voice bound enforcement.
+    Plan fm{20000,{{"fm0","studio.synth.fm",0}},{{-1,1,0,false,{}}},{
+      {0,0,-1,"level",-12},{0,0,-1,"chorus",0.5f},{0,0,-1,"attack",0.005f},{0,0,-1,"release",0.15f},
+      {0,0,0,"freq",261.63f},{0,0,0,"gain",0.8f},{0,0,0,"gate",1},
+      {0,0,1,"freq",329.63f},{0,0,1,"gain",0.8f},{0,0,1,"gate",1},
+      {0,0,2,"freq",392.00f},{0,0,2,"gain",0.8f},{0,0,2,"gate",1},
+      {0,0,7,"freq",523.25f},{0,0,7,"gain",0.8f},{0,0,7,"gate",1},
+      {6000,0,0,"gate",0},{6000,0,1,"gate",0},{6000,0,2,"gate",0},{6000,0,7,"gate",0},
+      // Retrigger voice 0 after release
+      {10000,0,0,"freq",440.0f},{10000,0,0,"gain",0.9f},{10000,0,0,"gate",1},
+      {14000,0,0,"gate",0}
+    }};
+    const auto fmRef=render(fm,128);
+    check(std::any_of(fmRef.begin(),fmRef.end(),[](float v){return std::abs(v)>1e-4f;}),"FM chord produced silence");
+    for(int block:{1,17,127,511,4096}) {
+      auto v=render(fm,block);
+      check(!std::memcmp(v.data(),fmRef.data(),v.size()*sizeof(float)),"FM partition changed audio");
+    }
+    // Verify stereo chorus decorrelates L and R
+    float maxLRDiff=0.0f;
+    for(std::size_t i=0;i<20000;++i)maxLRDiff=std::max(maxLRDiff,std::abs(fmRef[2*i]-fmRef[2*i+1]));
+    check(maxLRDiff>1e-3f,"FM post-sum chorus did not produce stereo width");
+    // Verify 8-voice bound (voice 8 rejected)
+    auto badVoice=fm;
+    badVoice.events.push_back({100,0,8,"gate",1});
+    rejects([&]{Graph g(badVoice);});
+    // Verify chorus out-of-range rejected
+    auto badChorus=fm;
+    badChorus.events.insert(badChorus.events.begin(),{0,0,-1,"chorus",1.5f});
+    rejects([&]{Graph g(badChorus);});
+    // Verify rewind resets both 8 voices and post-sum chorus bit-for-bit
+    {
+      Graph g(fm);
+      std::vector<float> scratch(2048), repeated(22000*2);
+      check(g.enqueue("fm0",{{"chorus",0.9f},{"tone",800.0f}},Graph::Delivery::touch),"FM live touch refused");
+      g.process(scratch.data(),1024);
+      g.rewind();
+      g.process(repeated.data(),22000);
+      check(!std::memcmp(repeated.data(),fmRef.data(),fmRef.size()*sizeof(float)),"FM rewind retained chorus or voice state");
+    }
+    // Verify two independent FM instances on separate mixer strips do not leak state
+    Plan twoFm{12000,{{"fmA","studio.synth.fm",0},{"fmB","studio.synth.fm",1}},
+      {{2,1,0,false,{}},{2,1,0,false,{}},{-1,1,0,false,{}}},{
+      {0,0,-1,"level",-12},{0,0,-1,"chorus",0.0f},{0,0,0,"freq",220.0f},{0,0,0,"gain",0.8f},{0,0,0,"gate",1},
+      {0,1,-1,"level",-12},{0,1,-1,"chorus",0.8f},{0,1,0,"freq",659.25f},{0,1,0,"gain",0.8f},{0,1,0,"gate",1},
+      {8000,0,0,"gate",0},{8000,1,0,"gate",0}
+    }};
+    auto bothOut=render(twoFm,128);
+    auto onlyA=twoFm; onlyA.mixers[1].mute=true; auto outA=render(onlyA,128);
+    auto onlyB=twoFm; onlyB.mixers[0].mute=true; auto outB=render(onlyB,128);
+    for(std::size_t i=0;i<12000*2;++i)check(std::abs(bothOut[i]-(outA[i]+outB[i]))<1e-5f,"Two FM instances interfered");
+    // Dry instance A (chorus=0, mono center) should have L==R; chorused instance B should have L!=R
+    float diffA=0,diffB=0;
+    for(std::size_t i=0;i<12000;++i){diffA=std::max(diffA,std::abs(outA[2*i]-outA[2*i+1]));diffB=std::max(diffB,std::abs(outB[2*i]-outB[2*i+1]));}
+    check(diffA<1e-6f&&diffB>1e-3f,"FM per-instance chorus isolation failed");
+  }
+#endif
   std::cout<<"project graph partition/mute/bounds/identity contracts pass\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
