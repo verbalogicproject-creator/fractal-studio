@@ -3,8 +3,9 @@
 [Pro Multiband](docs/promultiband-preview.md) is integrated with its original
 editor, factory presets, and six native meters. The browser checked a
 numbered mixer group, playback, a rejected meter write and bypass rendering.
-The desktop uses the same application service and can enable the module with
-the corresponding pinned native build.
+[Port 5252](http://127.0.0.1:5252) and `~/.local/bin/fractal-daw-milestone2`
+open separate copies of the group demo with the insert enabled. See the
+[desktop preview and listening guide](docs/desktop-preview.md).
 
 # Milestone 2 — Linux desktop preview
 

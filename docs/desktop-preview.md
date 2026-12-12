@@ -1,5 +1,15 @@
 # Fractal desktop preview on Linux
 
+Run `~/.local/bin/fractal-daw-milestone2` to open the current desktop demo.
+The [browser preview on 5252](http://127.0.0.1:5252) has its own copy. Press
+**Play song**, open **Mixer → Music group → Pro Multiband**, and check the
+independent band meters. Right-click the insert to compare bypass. Native
+comparison renders are in `~/Downloads/Fractal-Desktop-Preview`.
+
+Use **Save As** to test streamed portable transfer. This release opens the
+earlier JSON bundles. Its new bundles require a build with
+[long-media support](a19-disk-streaming.md).
+
 The desktop app starts its own Composer service, uses the native audio host
 and keeps a separate project folder. Composer still serves the regular
 browser preview independently. Electron uses an isolated, sandboxed renderer
