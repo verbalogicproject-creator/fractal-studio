@@ -27,7 +27,7 @@ import { MAX_FX_CHANNEL, mixerChannelNumbers, type Project, type Module, type No
 import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
 
-type State = { kickCurves?: boolean; samples?: boolean; presets?: Record<string, FactoryPreset[]>; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; looping?: boolean; loopUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: { recent: { sequence: number; controlId: string; status: string }[] } };
+type State = { kickCurves?: boolean; samples?: boolean; stretch?: boolean; presets?: Record<string, FactoryPreset[]>; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; looping?: boolean; loopUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: { recent: { sequence: number; controlId: string; status: string }[] } };
 const rackInstruments = [{ id: "studio.synth.kick", name: "Kick" }, { id: "studio.synth.psybass", name: "Psy Bass" }, { id: "studio.synth.fm", name: "FM Synth Pro" }];
 
 type MenuAction = { label: string; run: () => void; disabled?: boolean };
@@ -450,7 +450,7 @@ function Composer({ initial }: { initial: State }) {
       <DesktopWindow id="playlist" onInteraction={observe} subtitle="Arrangement">
         <Playlist project={p} chosenId={p.placements.some(item => item.id === playlistId) ? playlistId : clip?.id}
           range={selectionRange} onRange={setSelectionRange} select={selectPlacement} open={openPlacement} busy={busy}
-          importAudio={state.samples ? (file, start, mixerId) => invoke(() => importAudio(file, start, mixerId)) : undefined}
+          stretchAvailable={state.stretch} importAudio={state.samples ? (file, start, mixerId) => invoke(() => importAudio(file, start, mixerId)) : undefined}
           submit={(edits, label) => invoke(() => send(edits, label))} menu={menuHandlers} playTick={playTick ?? 0} playing={playTick !== undefined}/>
       </DesktopWindow>
       <DesktopWindow id="rack" onInteraction={observe} subtitle="Edits play through the native engine"><div className="composer-panel"><h2>{pattern?.name}</h2>

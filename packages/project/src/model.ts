@@ -42,10 +42,22 @@ const placementFields = {
 };
 const audioPlacementFields = { mixerId: id, sourceBpm: num(1, 1000), sourceLength: duration };
 export const audioFadeSchema = object({ offset: tick, duration: tick });
+const fadeFields = { fades: object({ in: audioFadeSchema, out: audioFadeSchema }) };
+export const audioStretchPercent = num(50, 200, true);
+const stretchFields = { stretch: audioStretchPercent };
 const audioPlacement = union(
-  object({ ...audioPlacementFields, fades: object({ in: audioFadeSchema, out: audioFadeSchema }) }),
+  object({ ...audioPlacementFields, ...fadeFields, ...stretchFields }),
+  object({ ...audioPlacementFields, ...fadeFields }),
+  object({ ...audioPlacementFields, ...stretchFields }),
   object(audioPlacementFields),
 );
+type AudioPlacement = Infer<typeof audioPlacement>;
+export function clipStretch(audio: AudioPlacement): number {
+  return "stretch" in audio ? audio.stretch : 100;
+}
+export function clipSourceLength(audio: AudioPlacement): number {
+  return Math.max(1, Math.round(audio.sourceLength * clipStretch(audio) / 100));
+}
 export const placementSchema = union(
   object({ ...placementFields, kind: choice("audio"), audio: audioPlacement }),
   object(placementFields),
@@ -143,8 +155,9 @@ export function validateProject(value: unknown): Project {
     if (clip.start + clip.duration > p.end) fail("INVALID", "placement exceeds song end");
     if ("audio" in clip) {
       ref(clip.audio.mixerId, "mixer");
-      if (clip.offset + clip.duration > clip.audio.sourceLength) fail("INVALID", "Audio clip exceeds its source");
-      if ("fades" in clip.audio && Object.values(clip.audio.fades).some(fade => fade.offset + fade.duration > clip.audio.sourceLength)) {
+      const sourceLength = clipSourceLength(clip.audio);
+      if (clip.offset + clip.duration > sourceLength) fail("INVALID", "Audio clip exceeds its source");
+      if ("fades" in clip.audio && Object.values(clip.audio.fades).some(fade => fade.offset + fade.duration > sourceLength)) {
         fail("INVALID", "Audio fade exceeds its source");
       }
     }

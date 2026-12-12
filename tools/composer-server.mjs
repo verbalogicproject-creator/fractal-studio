@@ -13,7 +13,9 @@ import { parseArgs } from "node:util";
 import { createStarter } from "../packages/engine/starter.ts";
 import { defaultKickClick, prepareKickClicks } from "../packages/engine/kick-click.ts";
 import { automationGrid, frameAtTick, replaceTouch, tickAtFrame } from "../packages/engine/automation.ts";
-import { compileProject, encodePlan } from "../packages/engine/compile-project.ts";
+import { clipStretch } from "../packages/project/src/model.ts";
+import { prepareStretch } from "../packages/engine/playlist-stretch.ts";
+import { compileProject, encodePlan, playlistWavKey } from "../packages/engine/compile-project.ts";
 import { Context, commands, errorData } from "../packages/project/src/index.ts";
 import { collectResidentWav, encodeNativeResident, loadResidentWav } from "../packages/engine/resident-wav-store.ts";
 import { encodeBundle, maxBundleBytes, missingSamples, openBundle } from "../packages/engine/composition-bundle.ts";
@@ -21,11 +23,12 @@ import { maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
 import { encode, decode, loadProject, saveProject } from "../packages/project/src/persistence.ts";
 import { createModuleAuthority, initialState, toNormalized } from "../../module-sdk/src/index.ts";
 
-const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false }, fm: { type: "boolean", default: false }, space3d: { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false }, "stretch-worklet": { type: "string" }, fm: { type: "boolean", default: false }, space3d: { type: "boolean", default: false } } });
 if (!values.binary || !values.assets || !values.data) throw new Error("Supply --binary --assets --data; optional --port --backend");
 const port = Number(values.port); if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid port");
 const origin = `http://127.0.0.1:${port}`, data = resolve(values.data), assets = resolve(values.assets);
 await mkdir(data, { recursive: true });
+const stretch = values["stretch-worklet"] ? prepareStretch(await readFile(resolve(values["stretch-worklet"]), "utf8")) : undefined;
 const definitions = await Promise.all(["kick", "psybass", "pro-eq", ...(values.samples ? ["sample-synth"] : []), ...(values["mix-effects"] ? ["delay", "pro-filter"] : []), ...(values.space3d ? ["space3d"] : []), ...(values.fm ? ["fm"] : [])].map(async folder => JSON.parse(await readFile(new URL(`../../instruments-plugins/${folder}/definition.json`, import.meta.url), "utf8"))));
 const presets = {};
 if (values.fm) {
@@ -105,18 +108,32 @@ async function withPreparedProject(project, work) {
   try {
     const paths = new Map();
     let budget = 6 * 1024 * 1024;
-    const hashes = new Set(prepared.project.sources.filter(s => s.instrument.moduleId === "studio.synth.samplesynth").map(s => s.instrument.state.sampleSha256));
-    for (const clip of prepared.project.placements) if (clip.kind === "audio") {
-      hashes.add(prepared.project.media.find(item => item.id === clip.contentId).sha256);
+    const media = new Map();
+    for (const { instrument } of prepared.project.sources) if (instrument.moduleId === "studio.synth.samplesynth") {
+      const hash = instrument.state.sampleSha256;
+      media.set(hash, { hash, percent: 100 });
     }
-    for (const hash of hashes) {
-      if (paths.has(hash)) continue;
-      const sample = prepared.derived.get(hash) ?? await load(hash);
+    for (const clip of prepared.project.placements) if (clip.kind === "audio") {
+      const hash = prepared.project.media.find(item => item.id === clip.contentId).sha256;
+      const percent = "audio" in clip ? clipStretch(clip.audio) : 100;
+      media.set(playlistWavKey(hash, percent), { hash, percent });
+    }
+    const raw = new Map();
+    for (const [key, { hash, percent }] of media) {
+      let sample = raw.get(hash);
+      if (!sample) {
+        sample = prepared.derived.get(hash) ?? await load(hash);
+        raw.set(hash, sample);
+      }
+      if (percent !== 100) {
+        if (!stretch) throw new Error("Playlist stretch backend is unavailable");
+        sample = stretch(sample, percent, budget);
+      }
       budget -= sample.frames * sample.channels.length;
       if (budget < 0) throw new Error("Resident sample graph memory bound exceeded");
-      const path = resolve(folder, `${hash}.f32`);
+      const path = resolve(folder, `${key}.f32`);
       await writeFile(path, encodeNativeResident(sample), { flag: "wx" });
-      paths.set(hash, path);
+      paths.set(key, path);
     }
     const inserts = prepared.project.mixers.flatMap(mixer => mixer.inserts);
     const tail = inserts.some(fx => fx.moduleId === "studio.synth.space3d") ? 10
@@ -262,7 +279,7 @@ async function switchProject(candidate) {
 }
 async function handle(request, response) {
   if (request.headers.host !== `127.0.0.1:${port}` || request.method === "POST" && request.headers.origin !== origin) return json(response, 403, { message: "Same-origin loopback request required" });
-  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, presets, kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: { ...nativeStatus, frame: Math.max(0, nativeStatus.frame - outputLatency) }, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
+  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, presets, stretch: Boolean(stretch), kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: { ...nativeStatus, frame: Math.max(0, nativeStatus.frame - outputLatency) }, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
   if (request.method === "GET" && request.url.startsWith("/api/waveform?")) {
     const hash = new URL(request.url, origin).searchParams.get("sha256");
     const project = app.snapshot();

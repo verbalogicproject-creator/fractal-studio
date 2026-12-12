@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Command } from "../../packages/project/src/commands.ts";
-import { mixerChannelNumbers, type Project } from "../../packages/project/src/model.ts";
+import { clipSourceLength, clipStretch, mixerChannelNumbers, type Project } from "../../packages/project/src/model.ts";
 import { barAt, snapTick } from "../../packages/engine/musical-grid.ts";
 import { frameAtTick } from "../../packages/engine/automation.ts";
 import { beyondSlop } from "../../packages/engine/music/grid.ts";
@@ -37,7 +37,7 @@ function ClipPreview({ project, clip, peaks }: { project: Project; clip: Placeme
   }, [project, clip.contentId, clip.duration, clip.offset, clip.kind]);
   return <svg aria-hidden="true" className="playlist-clip-content" viewBox="0 0 1000 100" preserveAspectRatio="none">
     {peaks && "audio" in clip && peaks.map(([low, high], index) => {
-      const position = (index + .5) * clip.audio.sourceLength / peaks.length;
+      const position = (index + .5) * clipSourceLength(clip.audio) / peaks.length;
       if (position < clip.offset || position >= clip.offset + clip.duration) return null;
       const x = (position - clip.offset) * 1000 / clip.duration;
       return <line key={index} x1={x} x2={x} y1={50 - high * 45} y2={50 - low * 45}
@@ -64,11 +64,12 @@ function ClipPreview({ project, clip, peaks }: { project: Project; clip: Placeme
   </svg>;
 }
 
-export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing, importAudio }: {
+export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing, importAudio, stretchAvailable }: {
   project: Project; chosenId?: string; range?: TimeRange; busy: boolean;
   onRange: (range?: TimeRange) => void; select: (clip: Placement) => void; open: (clip: Placement) => void;
   submit: (commands: Command[], label: string) => void; menu: Menu; playTick: number; playing: boolean;
   importAudio?: (file: File, start: number, mixerId: string) => void;
+  stretchAvailable?: boolean;
 }) {
   const [zoom, setZoom] = useState(1), [snap, setSnap] = useState(1), [draft, setDraft] = useState<Placement>();
   const [importMixer, setImportMixer] = useState("");
@@ -161,12 +162,16 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
     }
     const content = clip.kind === "pattern" ? project.patterns.find(item => item.id === clip.contentId)
       : project.automation.find(item => item.id === clip.contentId);
-    const length = "audio" in clip ? clip.audio.sourceLength : content?.length;
+    const length = "audio" in clip ? clipSourceLength(clip.audio) : content?.length;
     const maxEnd = Math.min(project.end, length === undefined ? end : clip.start + length - clip.offset);
     return { ...clip, duration: clamp(aligned(end + delta), clip.start + 1, maxEnd) - clip.start };
   }
   function commitClip(next: Placement, label: string) {
     submit([{ type: "placement.edit", args: { placementId: next.id, laneId: next.laneId, start: next.start, duration: next.duration, offset: next.offset } }], label);
+  }
+  function stretchMaximum(audio: Extract<Placement, { audio: unknown }>["audio"]) {
+    const seconds = audio.sourceLength * 60 / (project.ppq * audio.sourceBpm);
+    return Math.max(100, Math.min(200, Math.floor(3000 / seconds)));
   }
   function audioFadeFields(clip: Extract<Placement, { audio: unknown }>) {
     const { audio, offset, duration } = clip;
@@ -221,6 +226,17 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
         onChange={event => submit([{ type: "audio.route", args: { placementId: selected.id, mixerId: event.target.value } }],
           "Route Playlist WAV")}>{fxOptions}</select></label>}
       {selected && "audio" in selected && audioFadeFields(selected)}
+      {stretchAvailable && selected && "audio" in selected && <label>Stretch (%) <input className="playlist-fade-input"
+        type="number" aria-label="Clip stretch percent" min={50} max={stretchMaximum(selected.audio)} step={1} disabled={busy}
+        key={`${selected.id}:${clipStretch(selected.audio)}`} defaultValue={clipStretch(selected.audio)}
+        onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
+        onBlur={event => {
+          const value = event.currentTarget.valueAsNumber, current = clipStretch(selected.audio);
+          event.currentTarget.value = String(current);
+          if (Number.isInteger(value) && value >= 50 && value <= stretchMaximum(selected.audio) && value !== current) {
+            submit([{ type: "audio.stretch", args: { placementId: selected.id, percent: value } }], "Stretch Playlist WAV");
+          }
+        }}/></label>}
       <label>Zoom <select aria-label="Playlist zoom" value={zoom} onChange={event => setZoom(Number(event.target.value))}>
         <option value={1}>Fit</option><option value={2}>2×</option><option value={4}>4×</option><option value={8}>8×</option>
       </select></label>

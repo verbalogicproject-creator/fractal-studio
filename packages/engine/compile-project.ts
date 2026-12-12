@@ -1,6 +1,6 @@
 // Control-plane compilation only. Reuses Studio's pinned pure scheduler; native
 // processing never calls JavaScript. Unsupported features fail before playback.
-import { validateProject, PPQ, type Project } from "../project/src/model.ts";
+import { clipStretch, validateProject, PPQ, type Project } from "../project/src/model.ts";
 import { instancePin, validateBase, fromNormalized, type Catalogue, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import { curveControls, curveModuleId, curveUsesControl } from "../../../instruments-plugins/kick/curve-state.ts";
 import { automationGrid, curveValue, frameAtTick } from "./automation.ts";
@@ -15,6 +15,9 @@ export interface PreparedPlan {
   events: { frame: number; instance: number; voice: number; parameter: string; value: number }[];
   audio?: { path: string; mixer: number; start: number; end: number; offset: number; fades?: [number, number, number, number] }[];
   revision: number;
+}
+export function playlistWavKey(hash: string, percent: number): string {
+  return percent === 100 ? hash : `${hash}@${percent}`;
 }
 const audioEffects = new Set(["studio.synth.proeq", "studio.synth.delay", "studio.synth.profilter", "studio.synth.space3d"]);
 const effectLatency = (module: string) => module === "studio.synth.profilter" ? 7 : 0;
@@ -35,7 +38,8 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
     const mixer = "audio" in clip ? mixerIndices.get(clip.audio.mixerId)! : mixerIndices.get(master.id)!;
     if (!sourceEnabled(ordered[mixer])) continue;
     const media = p.media.find(item => item.id === clip.contentId)!;
-    const path = samplePaths.get(media.sha256);
+    const percent = "audio" in clip ? clipStretch(clip.audio) : 100;
+    const path = samplePaths.get(playlistWavKey(media.sha256, percent));
     require(path, `WAV missing for clip ${clip.id}`);
     const start = frameAt(clip.start), end = frameAt(clip.start + clip.duration);
     const sourceBpm = "audio" in clip ? clip.audio.sourceBpm : p.tempo[0].bpm;

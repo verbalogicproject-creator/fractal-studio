@@ -147,3 +147,15 @@ test("FM Synth Pro preserves 8-voice allocation, oldest-voice stealing, and chor
   const firstVoiceGate = compileProject(project, catalogue).events.filter(e => e.instance === fmIdx && e.voice === 0 && e.parameter === "gate");
   assert.deepEqual(firstVoiceGate.filter(e => e.frame < 2).map(e => [e.frame, e.value]), [[0, 1], [0, 0], [1, 1]]);
 });
+
+test("Playlist stretch selects the prepared variant and keeps the existing FX strip", async () => {
+  const { app, catalogue } = await fixture(), project = app.snapshot(), hash = "c".repeat(64);
+  const pathname = `media/${hash}.wav`;
+  project.media.push({ id: "stretchMedia", path: pathname, sha256: hash, availability: "available", licence: "test", provenance: "Fixture" });
+  project.placements.push({ id: "stretchClip", laneId: "lane", kind: "audio", contentId: "stretchMedia", start: 0, duration: 1440,
+    offset: 0, audio: { mixerId: "master", sourceBpm: 145, sourceLength: 960, stretch: 150 } });
+  const plan = compileProject(project, catalogue, 1, new Map([[hash, "natural.f32"], [`${hash}@150`, "stretched.f32"]]));
+  assert.deepEqual(plan.audio?.map(({ path, mixer, start }) => ({ path, mixer, start })), [{ path: "stretched.f32", mixer: 0, start: 0 }]);
+  if ("audio" in project.placements.at(-1)!) project.placements.at(-1)!.duration = 1441;
+  assert.throws(() => compileProject(project, catalogue), /exceeds its source/);
+});

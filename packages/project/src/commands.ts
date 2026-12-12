@@ -1,5 +1,5 @@
 import { array, bool, choice, fail, id, jsonData, num, object, str, tick, duration, union, type Schema, type Infer } from "./schema.ts";
-import { audioFadeSchema, automationPointSchema, automationSchema, moduleSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
+import { audioFadeSchema, audioStretchPercent, clipSourceLength, clipStretch, automationPointSchema, automationSchema, moduleSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
 
 function find<T extends { id: string }>(items: T[], key: string): T {
   return items.find(x => x.id === key) ?? fail("MISSING", `entity not found: ${key}`);
@@ -124,6 +124,28 @@ export const commands = {
   "placement.add": define("Place/repeat existing linked content", placementSchema, "project", null, (p, a) => add(p.placements, a)),
   "placement.edit": define("Move/trim a placement with explicit source offset", object({ placementId: id, laneId: id, start: tick, duration, offset: tick }), "placement", "placementId", (p, a) => {
     const { placementId, ...values } = a; Object.assign(find(p.placements, placementId), values);
+  }),
+  "audio.stretch": define("Change Playlist audio length while retaining source pitch", object({
+    placementId: id, percent: audioStretchPercent,
+  }), "placement", "placementId", (p, a) => {
+    const clip = find(p.placements, a.placementId);
+    if (!("audio" in clip)) fail("UNAVAILABLE", "Audio stretch is unavailable");
+    const previous = clip.audio, ratio = a.percent / clipStretch(previous);
+    if (ratio === 1) return;
+    const next = { ...previous, stretch: a.percent };
+    const length = clipSourceLength(next), scaled = (tick: number) => Math.round(tick * ratio);
+    const start = Math.min(length - 1, scaled(clip.offset));
+    const end = scaled(clip.offset + clip.duration);
+    if ("fades" in next) {
+      for (const fade of Object.values(next.fades)) {
+        const finish = Math.min(length, scaled(fade.offset + fade.duration));
+        fade.offset = Math.min(length, scaled(fade.offset));
+        fade.duration = finish - fade.offset;
+      }
+    }
+    clip.audio = next;
+    clip.offset = start;
+    clip.duration = Math.min(p.end - clip.start, length - start, Math.max(1, end - start));
   }),
   "audio.fade": define("Set a Playlist audio fade in source ticks", object({
     placementId: id, edge: choice("in", "out"), fade: audioFadeSchema,
