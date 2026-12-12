@@ -1,3 +1,14 @@
+# Milestone 3 — Music Generation Studio arrangement preview
+
+The Linux Composer connects the Music Generation dock and live MCP to the
+local ACE worker. The fixture walkthrough covers range fit, audition, placement,
+one-step undo and worker-offline portable reopen. With the optional planner
+off, the direct-to-CUDA DiT profile generated real four- and eight-bar takes
+on the RTX 3060 within the RAM guard. The [browser preview](http://127.0.0.1:5263)
+and `~/.local/bin/fractal-daw-music-studio` open separate copies of the demo.
+The generated mixes are in `~/Downloads/Fractal-Music-Generation-Studio/`.
+Read the [test guide and open work](docs/music-generation-preview.md).
+
 # Milestone 2 — Pro Multiband group insert
 
 [Pro Multiband](docs/promultiband-preview.md) is integrated with its original

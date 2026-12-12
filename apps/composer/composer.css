@@ -183,3 +183,26 @@
 .asset-divider:hover,.asset-divider:focus-visible { background:#587f75; }
 .composer-panel.asset-drop-target { background:#29423c; outline:2px dashed #9fc7b6; outline-offset:-3px; }
 .composer-app .routing-inserts .insert-bypassed { color:#b8bec0; border-style:dashed; }
+
+.music-studio{position:fixed;z-index:9000;inset:96px 10px 30px auto;width:min(390px,calc(100vw - 20px));display:flex;flex-direction:column;gap:8px;overflow:auto;padding:12px;background:#1b2529;border:1px solid #5d7b7c;border-radius:5px;box-shadow:0 12px 40px #0009;color:#eee4cf}
+.music-studio header,.music-takes-header,.music-buttons,.music-job-title,.music-fit{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.music-studio header,.music-job-title{justify-content:space-between}
+.music-studio form{display:grid;gap:8px}
+.music-fields{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.music-fields label,.music-brief,.music-fit label{display:grid;gap:4px;min-width:0}
+.music-studio input:not([type=checkbox]),.music-studio select,.music-studio textarea{box-sizing:border-box;width:100%;padding:4px 6px;border:1px solid #486063;background:#121b1e;color:inherit;border-radius:3px;font:inherit}
+.music-studio textarea{resize:vertical}
+.music-studio .music-check{display:flex;align-items:center;gap:3px}
+.music-studio p{margin:4px 0;overflow-wrap:anywhere}
+.music-message{color:#f1cb93}
+.music-takes{min-height:30px;overflow:auto;display:grid;gap:6px}
+.music-job{border:1px solid #415557;background:#222e32;padding:8px;border-radius:4px}
+.music-job-title strong{flex:1;min-width:0;overflow-wrap:anywhere}
+.music-job-title span{color:#98c8ba}
+.music-take{padding-top:7px;border-top:1px solid #45575a;margin-top:7px}
+.music-wave{display:block;width:100%;height:38px;margin:4px 0;background:#111a1d;cursor:crosshair}
+.music-wave line{stroke:#91c9b8;stroke-width:.7}
+.music-wave .music-marker{stroke:#f4b470;stroke-width:.7}
+.music-studio .music-fit{display:flex}
+.music-fit label{max-width:92px}
+.music-length{display:grid;align-content:start;gap:4px}.music-length .music-buttons button{padding:3px 5px}

@@ -24,6 +24,7 @@ import { Face as ProMbFace } from "../../../instruments-plugins/promb/editor/ind
 import { Face as Space3dFace } from "../../../instruments-plugins/space3d/editor/index.tsx";
 import { Face as FmFace } from "../../../instruments-plugins/fm/editor/index.tsx";
 import { QuickEditDialog, type QuickEdit } from "./QuickEdit.tsx";
+import { MusicStudio, type MusicDestination } from "./MusicStudio.tsx";
 import { Playlist } from "./Playlist.tsx";
 import { TimeMarks, useTimeMarks, useWidth, type Placement, type TimeRange } from "./Timeline.tsx";
 import { barAt } from "../../packages/engine/musical-grid.ts";
@@ -32,7 +33,7 @@ import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
 
 type WorkspaceContext = { selection: (Entity & { available: boolean })[]; focus: string; range: TimeRange };
-type State = { observation?: number; workspaceStamp?: number; workspaceActor?: string; agent?: { available: boolean; enabled: boolean }; kickCurves?: boolean; samples?: boolean; stretch?: boolean; presets?: Record<string, FactoryPreset[]>; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { meterValues?: Record<string, Record<string, number>>; playing: boolean; auditioningPattern?: string; looping?: boolean; loopUnderruns?: number; streamUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: WorkspaceContext & { recent: { sequence: number; controlId: string; status: string }[] } };
+type State = { observation?: number; workspaceStamp?: number; workspaceActor?: string; agent?: { available: boolean; enabled: boolean }; kickCurves?: boolean; samples?: boolean; music?: boolean; stretch?: boolean; presets?: Record<string, FactoryPreset[]>; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { meterValues?: Record<string, Record<string, number>>; playing: boolean; auditioningPattern?: string; looping?: boolean; loopUnderruns?: number; streamUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: WorkspaceContext & { recent: { sequence: number; controlId: string; status: string }[] } };
 const audioFileName = /\.(wav|aiff?|mp3)$/i;
 const rackInstruments = [{ id: "studio.synth.kick", name: "Kick" }, { id: "studio.synth.psybass", name: "Psy Bass" }, { id: "studio.synth.fm", name: "FM Synth Pro" }];
 
@@ -255,6 +256,7 @@ function Composer({ initial }: { initial: State }) {
 
   const [sampleMode, setSampleMode] = useState("hit");
   const [assetsOpen, setAssetsOpen] = useState(() => innerWidth > 900);
+  const [musicDestination, setMusicDestination] = useState<MusicDestination>();
   const [assetsWidth, setAssetsWidth] = useState(252);
   const [assetDragOver, setAssetDragOver] = useState(false);
   const sampleFile = useRef<HTMLInputElement>(null), kickPresetFile = useRef<HTMLInputElement>(null), kickClickFile = useRef<HTMLInputElement>(null);
@@ -374,6 +376,22 @@ function Composer({ initial }: { initial: State }) {
       if (number !== initial) invoke(() => send([{ type: "audio.fx", args: {
         placementId: clip.id, fxChannel: number, newMixerId: uid("mix"),
       } }], `Route clip to FX ${String(number).padStart(2, "0")}`, p.revision));
+    });
+  }
+  function openMusic(target?: TimeRange, laneId = "") {
+    const project = stateRef.current.project;
+    const first = barAt(project.meter, Math.min(target?.start ?? clip?.start ?? 0, project.end - 1));
+    let end = first.end;
+    for (let i = 1; i < 4 && end < project.end; i++) end = barAt(project.meter, end).end;
+    setMusicDestination({ start: target?.start ?? first.start, end: Math.min(target?.end ?? end, project.end), laneId });
+  }
+  function dropTake(takeId: string, mode: "raw" | "fitted", start: number, laneId?: string) {
+    invoke(async () => {
+      const project = stateRef.current.project;
+      const result = await api("music/place", { projectId: project.id, expectedRevision: project.revision,
+        takeId, mode, start, laneId: laneId ?? "", fxChannel: 0 });
+      if (result.fitRequired) throw new Error("The take extends beyond the arrangement.");
+      await completePlaylistImport(result.placementId, result.warning);
     });
   }
   function playPlaylist(tick: number, end?: number) {
@@ -664,7 +682,7 @@ function Composer({ initial }: { initial: State }) {
     setPlaylistId(placementId); setAutomation(placementId); setEditor(""); desktop.open("playlist"); desktop.open("automation");
   }
   function resetSelection() {
-    setEditor(""); setNote(""); setClip(""); setPlaylistId(""); setSelectionRange(undefined); setAutomation(""); setSource(""); setFilesOpen(false);
+    setEditor(""); setNote(""); setClip(""); setPlaylistId(""); setSelectionRange(undefined); setMusicDestination(undefined); setAutomation(""); setSource(""); setFilesOpen(false);
   }
   async function openFile(selected: File) {
     const url = selected.name.toLowerCase().endsWith(".fractal") ? "/api/open-bundle" : "/api/open";
@@ -790,6 +808,8 @@ function Composer({ initial }: { initial: State }) {
       <button disabled={busy || !state.native.playing} onClick={() => invoke(stop)}>■ Stop</button><output>{(state.native.frame / 48000).toFixed(1)} s</output><span>{p.tempo[0].bpm} BPM</span></div></header>
     <nav className="workspace-toolbar" aria-label="Workspace editors">
       {state.samples && <button type="button" aria-expanded={assetsOpen} onClick={() => setAssetsOpen(!assetsOpen)}>Assets</button>}
+      {state.music && <button type="button" aria-expanded={Boolean(musicDestination)}
+        onClick={() => musicDestination ? setMusicDestination(undefined) : openMusic(selectionRange)}>Music Generation</button>}
       {EDITORS.map(item => <button key={item.id} onClick={() => desktop.open(item.id)}>{item.name}</button>)}
       <select aria-label="Workspace layout" value={desktop.presetName} onChange={event => {
         const name = event.target.value;
@@ -852,6 +872,9 @@ function Composer({ initial }: { initial: State }) {
       <button type="button" disabled={busy || !Number.isInteger(startBar) || !Number.isInteger(lastBar) || startBar < 1 || lastBar < startBar || (startBar - 1) * 3840 >= p.end} onClick={() => invoke(async () => { await api("transport", { action: "loop", tick: (startBar - 1) * 3840, end: Math.min(lastBar * 3840, p.end) }); await refresh(); setNotice("Looping the selected bars."); })}>Loop range</button>
       <button disabled={busy}>Export range</button>
     </form>}
+    {state.music && musicDestination && <MusicStudio key={p.id} project={p} destination={musicDestination}
+      close={() => setMusicDestination(undefined)} api={api} placed={completePlaylistImport}
+      stopTransport={async () => { if (stateRef.current.native.playing) await stop(); }}/>}
     <div className={`desktop-shell ${state.samples && assetsOpen ? "assets-open" : "browser-hidden"}`}
       style={{ "--assets-width": `${assetsWidth}px` } as React.CSSProperties}>
       {state.samples && assetsOpen && <AssetsBrowser projectKey={p.id} revision={p.revision} width={assetsWidth}
@@ -870,7 +893,8 @@ function Composer({ initial }: { initial: State }) {
             publishWorkspace(section ? [{ kind: "section", id: section.id }] : [], "playlist", range);
           }} select={selectPlacement} open={openPlacement} busy={busy}
           setQuickEdit={setQuickEdit} playback={playPlaylist} exportRange={range => invoke(() => exportWav(range))}
-          showMixer={showMixer} routeAudio={routeAudio}
+          showMixer={showMixer} routeAudio={routeAudio} generate={state.music ? openMusic : undefined}
+          dropTake={state.music ? dropTake : undefined}
           stretchAvailable={state.stretch} importAudio={state.samples ? (file, start, mixerId, laneId) => invoke(() => importAudio(file, start, mixerId, laneId)) : undefined}
           submit={(edits, label, placementId) => invoke(() => submitPlaylist(edits, label, placementId))} menu={menuHandlers} playTick={playTick ?? 0} playing={playTick !== undefined}/>
       </DesktopWindow>

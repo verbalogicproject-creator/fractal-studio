@@ -6,6 +6,7 @@ import { frameAtTick } from "../../packages/engine/automation.ts";
 import { beyondSlop } from "../../packages/engine/music/grid.ts";
 import { TimeMarks, automationPaths, curveColors, useTimeMarks, useWidth, type Placement, type TimeRange } from "./Timeline.tsx";
 
+import { takeDragType } from "./MusicStudio.tsx";
 import type { QuickEdit } from "./QuickEdit.tsx";
 
 type Action = { label: string; run: () => void; disabled?: boolean };
@@ -66,7 +67,7 @@ function ClipPreview({ project, clip, peaks }: { project: Project; clip: Placeme
   </svg>;
 }
 
-export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing, importAudio, stretchAvailable, setQuickEdit, playback, exportRange, showMixer, routeAudio }: {
+export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing, importAudio, stretchAvailable, setQuickEdit, playback, exportRange, showMixer, routeAudio, generate, dropTake }: {
   project: Project; chosenId?: string; range?: TimeRange; busy: boolean;
   onRange: (range?: TimeRange) => void; select: (clip: Placement, range?: TimeRange) => void; open: (clip: Placement) => void;
   submit: (commands: Command[], label: string, placementId?: string) => void; menu: Menu; playTick: number; playing: boolean;
@@ -77,6 +78,8 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
   exportRange: (range: TimeRange) => void;
   showMixer: (id: string) => void;
   routeAudio: (clip: Placement) => void;
+  generate?: (range?: TimeRange, laneId?: string) => void;
+  dropTake?: (id: string, mode: "raw" | "fitted", start: number, laneId?: string) => void;
 }) {
   const [zoom, setZoom] = useState(1), [snap, setSnap] = useState(1), [draft, setDraft] = useState<Placement>();
   const [importMixer, setImportMixer] = useState("");
@@ -172,6 +175,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
       { label: "Play from here", disabled: busy, run: () => playback(tick) },
       { label: "Select bar here", run: () => onRange(bar) },
       loopAction(target),
+      ...(generate ? [{ label: "Generate for this range…", run: () => generate(range, selected?.laneId) }] : []),
       ...rangeActions(target, range ? "selected bars" : "bar here", () => onRange(target)),
     ]);
   }
@@ -182,6 +186,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
     return menu(section.name, [
       { label: "Select section", run: () => onRange(target) },
       loopAction(target),
+      ...(generate ? [{ label: "Generate for this range…", run: () => generate(target, selected?.laneId) }] : []),
       ...rangeActions(target, "section", () => onRange(target)),
       { label: "Rename section…", disabled: busy, run: () => setQuickEdit({
         kind: "text", title: "Rename section", label: "Section name", value: section.name, maxLength: 64,
@@ -343,11 +348,27 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
             lane?.id, name, "Create and place pattern", [{ type: "pattern.add", args: { id, name, length, notes: [] } }]);
         },
       }) },
+      ...(generate ? [{ label: "Generate for this range…", disabled: !canPlace, run: () => generate(range && range.start <= start && start < range.end ? range : { start: barAt(meter, start).start, end: Math.min(project.end, barAt(meter, start).end) }, lane?.id) }] : []),
       ...(importAudio ? [{ label: "Import audio here", disabled: !canPlace, run: () => chooseImport(start, lane?.id) }] : []),
     ]);
   }
   function gridMenu(lane?: Project["lanes"][number]) {
     return {
+      onDragOver: (event: React.DragEvent<HTMLElement>) => {
+        if (!dropTake || !event.dataTransfer.types.includes(takeDragType)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+      },
+      onDrop: (event: React.DragEvent<HTMLElement>) => {
+        const raw = event.dataTransfer.getData(takeDragType);
+        if (!dropTake || !raw) return;
+        event.preventDefault();
+        let take: { id: string; mode: "raw" | "fitted" };
+        try { take = JSON.parse(raw); } catch { return; }
+        const at = tickAt(event.clientX, event.currentTarget.getBoundingClientRect());
+        const start = Math.min(project.end - 1, snap ? snapTick(meter, at, snap) : at);
+        dropTake(take.id, take.mode, start, lane?.id);
+      },
       onContextMenu(event: React.MouseEvent<HTMLDivElement>) {
         const tick = tickAt(event.clientX, event.currentTarget.getBoundingClientRect());
         emptyMenu(snap ? snapTick(meter, tick, snap) : tick, lane).onContextMenu?.(event);

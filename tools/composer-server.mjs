@@ -19,6 +19,7 @@ import { defaultKickClick, prepareKickClicks } from "../packages/engine/kick-cli
 import { automationGrid, frameAtTick, replaceTouch, splitAutomationPoint, tickAtFrame } from "../packages/engine/automation.ts";
 import { barAt, meterSegments } from "../packages/engine/musical-grid.ts";
 import { createAssetLibrary, convertAudioUpload, withPlaylistAudio } from "./composer-assets.mjs";
+import { createMusicStudio, musicRecipe } from "./composer-music.mjs";
 import { createComposerMcp } from "./composer-mcp-bridge.ts";
 import { MAX_FRAME_BYTES } from "../packages/project/src/mcp.ts";
 import { clipStretch } from "../packages/project/src/model.ts";
@@ -33,7 +34,7 @@ import { maxPlaylistWavSeconds, maxResidentWavBytes } from "../packages/engine/r
 import { encode, decode, loadProject, saveProject } from "../packages/project/src/persistence.ts";
 import { createModuleAuthority, initialState, toNormalized } from "../../module-sdk/src/index.ts";
 
-const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, "library-root": { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false }, "stretch-worklet": { type: "string" }, fm: { type: "boolean", default: false }, promb: { type: "boolean", default: false }, space3d: { type: "boolean", default: false }, mcp: { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, "library-root": { type: "string" }, data: { type: "string" }, "music-donor": { type: "string" }, "music-models": { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false }, "stretch-worklet": { type: "string" }, fm: { type: "boolean", default: false }, promb: { type: "boolean", default: false }, space3d: { type: "boolean", default: false }, mcp: { type: "boolean", default: false } } });
 if (!values.binary || !values.assets || !values.data) throw new Error("Supply --binary --assets --data; optional --port --backend");
 const desktopToken = process.connected ? process.env.FRACTAL_DESKTOP_TOKEN : undefined;
 let port = Number(values.port);
@@ -121,7 +122,22 @@ class Native {
 }
 async function getNative() { native ??= new Native(); await native.ready; return native; }
 const residentDirectory = resolve(data, "media");
-const assetLibrary = createAssetLibrary(resolve(values["library-root"] ?? fileURLToPath(new URL("../../assets", import.meta.url))), residentDirectory);
+const libraryRoot = resolve(values["library-root"] ?? (values["music-donor"]
+  ? "/run/media/eyaln/Drive D/fractal-DAW/assets"
+  : fileURLToPath(new URL("../../assets", import.meta.url))));
+const assetLibrary = createAssetLibrary(libraryRoot, residentDirectory);
+let audioOperations = 0;
+const music = values["music-donor"] && values.samples && process.platform === "linux" ? await createMusicStudio({
+  data, folder: resolve(libraryRoot, "AI-Genrated-Clips"), donor: resolve(values["music-donor"]),
+  root: values["music-models"] ? resolve(values["music-models"]) : undefined,
+  worklet: values["stretch-worklet"] ? resolve(values["stretch-worklet"]) : undefined,
+  isAudioBusy: () => Boolean(audioOperations || nativeStatus.playing),
+}) : undefined;
+async function whileAudioWorks(work) {
+  if (music?.busy) throw new Error("Wait for Music Generation Studio to finish or cancel the job.");
+  audioOperations++;
+  try { return await work(); } finally { audioOperations--; }
+}
 let previewController;
 const waveforms = new Map();
 function rememberWaveform(hash, work) {
@@ -398,6 +414,10 @@ async function executeCommand(input, preview = false, human = true) {
   return { ...receipt, warning };
 }
 async function transport(input) {
+  if (["pattern", "play", "seek", "loop"].includes(input.action)) return whileAudioWorks(() => runTransport(input));
+  return runTransport(input);
+}
+async function runTransport(input) {
   if (input.action === "pattern") {
     await releaseTouch();
     const pattern = patternAudition(app.snapshot(), input.patternId, input.tick);
@@ -433,6 +453,9 @@ async function transport(input) {
     ? { auditioningPattern } : { tick: tickAtFrame(app.snapshot().tempo, frame, app.snapshot().end) }) };
 }
 async function exportWav(input) {
+  return whileAudioWorks(() => runExportWav(input));
+}
+async function runExportWav(input) {
   const project = app.snapshot();
   const range = input.range;
   if (range && (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) || range.start < 0 || range.start >= range.end || range.end > project.end)) throw new Error("Export range is outside the song");
@@ -536,7 +559,7 @@ class PlaylistFitRequired extends Error {
   }
 }
 
-async function importPlaylistWav(source, { projectId, revision, start, mixerId, name, laneId, fit }) {
+async function importPlaylistWav(source, { projectId, revision, start, mixerId, name, laneId, fit, generated }) {
   const project = app.snapshot();
   if (!name || projectId !== project.id || revision !== project.revision || !Number.isSafeInteger(start) || start < 0 || start >= project.end ||
       !project.mixers.some(item => item.id === mixerId) || (laneId != null && !project.lanes.some(item => item.id === laneId))) {
@@ -549,7 +572,8 @@ async function importPlaylistWav(source, { projectId, revision, start, mixerId, 
   let collected;
   try {
     collected = await collectPlaylistWav(residentDirectory, source, sample => {
-      sourceLength = Math.max(1, Math.ceil(sample.frames / sample.rate * sourceBpm * project.ppq / 60));
+      if (generated?.duration && sample.frames !== generated.frames) throw new Error("The fitted WAV no longer matches the requested range.");
+      sourceLength = generated?.duration ?? Math.max(1, Math.ceil(sample.frames / sample.rate * sourceBpm * project.ppq / 60));
       if (sourceLength > availableLength && !fit) throw new PlaylistFitRequired(sourceLength, availableLength);
     });
   } catch (error) {
@@ -568,16 +592,75 @@ async function importPlaylistWav(source, { projectId, revision, start, mixerId, 
     commands.push({ type: "timeline.set", args: { tempo, meter, sections, loop, end } });
   }
   if (!previous) commands.push({ type: "media.add", args: { id: contentId, path: mediaPath, sha256: sample.sha256,
-    availability: "available", licence: "user-supplied", provenance: name } });
+    availability: "available", licence: generated?.licence ?? "user-supplied", provenance: generated?.provenance ?? name } });
   if (laneId == null) commands.push({ type: "lane.add", args: { id: target, name } });
   commands.push({ type: "placement.add", args: { id: placementId, laneId: target, kind: "audio", contentId, start,
-    duration: fit === "extend" ? sourceLength : Math.min(sourceLength, availableLength), offset: 0, audio: { mixerId, sourceBpm, sourceLength } } });
+    duration: fit === "extend" ? sourceLength : Math.min(sourceLength, availableLength), offset: 0, audio: { mixerId, sourceBpm, sourceLength, ...(generated ? { gainDb: -6 } : {}) } } });
   await releaseTouch();
   if (native && !native.dead) { nativeStatus = await native.send("pause"); preparedRevision = -1; }
   const receipt = await app.execute({ projectId: project.id, expectedRevision: revision, key: `import-${key}`,
-    label: "Import Playlist WAV", operation: "edit", commands });
+    label: generated ? "Place generated take" : "Import Playlist WAV", operation: "edit", commands });
   try { await persist(); } catch (error) { warning = `Playlist WAV kept in memory: ${error.message}`; }
   return { ...receipt, placementId, warning };
+}
+
+const musicTarget = { projectId: id, expectedRevision: num(0, Number.MAX_SAFE_INTEGER, true) };
+const musicTake = str("^[a-f0-9-]{36}$", 36);
+const musicSubmit = object({ ...musicTarget, start: tick, end: tick, laneId: str(undefined, 96),
+  prompt: str(undefined, 350), key: str(undefined, 16), template: choice("percussion", "lead", "atmosphere", "section"),
+  seed: union(num(0, 2 ** 31 - 1, true), choice("random")), alternatives: num(1, 2, true) });
+const musicPlace = object({ ...musicTarget, takeId: musicTake, start: tick, laneId: str(undefined, 96),
+  mode: choice("raw", "fitted"), fxChannel: num(0, MAX_FX_CHANNEL, true) });
+const musicCancel = object({ projectId: id, jobId: musicTake });
+const musicFavorite = object({ projectId: id, takeId: musicTake, favorite: bool });
+const musicFit = object({ projectId: id, takeId: musicTake, bpm: num(30, 300), downbeat: num(0, 28) });
+
+function activeMusicProject(projectId, expectedRevision) {
+  const project = app.snapshot();
+  if (project.id !== projectId || (expectedRevision !== undefined && project.revision !== expectedRevision)) {
+    throw new Error("The project changed. Refresh the Music Generation Studio selection.");
+  }
+  return project;
+}
+function musicInputs(input) {
+  const project = activeMusicProject(input.projectId, input.expectedRevision);
+  return { project, request: { ...input, seed: input.seed === "random" ? undefined : input.seed } };
+}
+function planMusic(input) {
+  const { project, request } = musicInputs(input);
+  const recipe = musicRecipe(project, request);
+  return { ...recipe, seed: recipe.seed ?? "random", projectId: project.id, expectedRevision: project.revision,
+    planner: "Use the composed caption directly", pitchPreservingFit: Boolean(stretch && recipe.steady) };
+}
+function submitMusic(input) {
+  const { project, request } = musicInputs(input);
+  return music.submit(project, request);
+}
+async function placeMusic(input) {
+  const project = activeMusicProject(input.projectId, input.expectedRevision);
+  const { take, job } = await music.take(project.id, input.takeId, input.mode);
+  const recipe = job.recipe;
+  const duration = input.mode === "fitted" ? recipe.end - recipe.start : undefined;
+  if (duration) {
+    const end = input.start + duration;
+    if (end > project.end || project.tempo.findLast(point => point.tick <= input.start).bpm !== recipe.bpm ||
+        project.tempo.some(point => point.tick > input.start && point.tick < end) ||
+        frameAtTick(project.tempo, end) - frameAtTick(project.tempo, input.start) !== take.fit.frames) {
+      throw new Error("The fitted take needs a destination with the same tempo and frame length. Choose Place as Is or generate for this range.");
+    }
+  }
+  const numbers = mixerChannelNumbers(project.mixers);
+  const mixerId = project.mixers.find(item => numbers.get(item.id) === input.fxChannel)?.id;
+  const name = `Generated · ${recipe.template} · ${take.seed}`;
+  const { modelDirectory: _privatePath, ...runtime } = take.provenance;
+  const provenance = JSON.stringify({ model: "ACE-Step 1.5 Turbo", takeId: take.id, mode: input.mode,
+    seed: take.seed, prompt: recipe.prompt, caption: recipe.caption, key: recipe.key, bpm: recipe.bpm,
+    range: [recipe.start, recipe.end], sourceProject: project.id, fit: duration ? take.fit : undefined, runtime });
+  const source = await music.audio(project.id, input.takeId, input.mode);
+  try {
+    return await importPlaylistWav(source, { projectId: input.projectId, revision: input.expectedRevision, start: input.start,
+      mixerId, laneId: input.laneId || undefined, name, generated: { duration, frames: take.fit?.frames, provenance, licence: "ACE-Step 1.5 model (MIT); generated audio" } });
+  } finally { source.destroy(); }
 }
 
 async function withMcpInbox(file, extension, consume) {
@@ -677,6 +760,16 @@ function composerTools() {
     };
   };
   return [
+    ...(music ? [
+      tool("music.capabilities", "Read the local Music Generation Studio modes.", object({}), () => ({ model: "ACE-Step 1.5 Turbo", modes: ["instrumental"], fitted: Boolean(stretch), qualified: false }), true),
+      tool("music.jobs", "Read generation progress and retained takes for the current project.", object({}), () => music.list(current().id), true),
+      tool("music.plan", "Preview exactly how a musical brief and current Playlist range map to ACE-Step. Resolve the range and role, draft a concrete musical prompt, then call this read-only tool before generating. It does not load any model.", musicSubmit, planMusic, true),
+      tool("music.generate", "Queue an instrumental take for a Playlist range. This does not edit the Playlist. Use seed random or a fixed seed.", musicSubmit, submitMusic),
+      tool("music.cancel", "Cancel a generation job in the open project.", musicCancel, input => music.cancel(activeMusicProject(input.projectId).id, input.jobId)),
+      tool("music.favorite", "Mark or unmark a saved take as a favorite in this project.", musicFavorite, input => music.favorite(activeMusicProject(input.projectId).id, input.takeId, input.favorite)),
+      tool("music.fit", "Refit a take using its source BPM and manually marked downbeat in seconds.", musicFit, input => music.fit(activeMusicProject(input.projectId).id, input.takeId, input.bpm, input.downbeat)),
+      tool("music.place", "Collect a saved generated take at a Playlist tick and FX strip in one undoable edit.", musicPlace, placeMusic),
+    ] : []),
     tool("state", "Read the active Composer session, revision, selection, undo and numbered FX strips.", object({}), session, true),
     tool("position", "Resolve a one-based bar and beat into ticks in the active meter map.", object({ bar: num(1, 1000000, true), beat: num(1, 32) }), ({ bar, beat }) => {
       const p = current(), segments = meterSegments(p.meter);
@@ -822,7 +915,7 @@ async function handle(request, response) {
   }
   if (request.method === "POST" && request.headers.origin !== origin) return json(response, 403, { message: "Same-origin loopback request required" });
   if (request.method === "GET" && request.url === "/api/observe") return json(response, 200, { observation });
-  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, presets, observation, workspaceStamp, workspaceActor, agent: { available: Boolean(bridge), enabled: bridge?.enabled ?? false }, stretch: Boolean(stretch), kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: nativeView(), preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
+  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, presets, observation, workspaceStamp, workspaceActor, agent: { available: Boolean(bridge), enabled: bridge?.enabled ?? false }, stretch: Boolean(stretch), kickCurves: values["kick-curves"], samples: values.samples, music: Boolean(music), history: app.history(), context: context.read(), native: nativeView(), preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
   if (request.method === "GET" && request.url.startsWith("/api/waveform?")) {
     const hash = new URL(request.url, origin).searchParams.get("sha256");
     const project = app.snapshot();
@@ -832,6 +925,14 @@ async function handle(request, response) {
     }
     const { peaks } = await waveformSummary(hash);
     return json(response, 200, { peaks });
+  }
+  if (music && request.method === "GET" && request.url === "/api/music/jobs") return json(response, 200, music.list(app.snapshot().id));
+  if (music && request.method === "GET" && request.url.startsWith("/api/music/audio?")) {
+    const query = new URL(request.url, origin).searchParams;
+    const mode = choice("raw", "fitted").parse(query.get("mode"));
+    const source = await music.audio(app.snapshot().id, query.get("takeId"), mode);
+    response.writeHead(200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
+    return pipeline(source, response);
   }
   if (request.method === "GET" && request.url === "/api/archive") { response.writeHead(200, { "Content-Type": "application/json", "Content-Disposition": 'attachment; filename="composition.fractal.json"' }); return response.end(encode(app)); }
   if (request.method === "GET" && request.url === "/api/bundle") {
@@ -899,6 +1000,20 @@ async function handle(request, response) {
       return json(response, 200, { opened: true, warning });
     }
     const input = JSON.parse((await readBody(request, 4 * 1024 * 1024)).toString("utf8"));
+    if (music && url.pathname === "/api/music/generate") return json(response, 202, await submitMusic(musicSubmit.parse(input)));
+    if (music && url.pathname === "/api/music/place") return json(response, 200, await placeMusic(musicPlace.parse(input)));
+    if (music && url.pathname === "/api/music/cancel") {
+      const { projectId, jobId } = musicCancel.parse(input);
+      return json(response, 200, await music.cancel(activeMusicProject(projectId).id, jobId));
+    }
+    if (music && url.pathname === "/api/music/favorite") {
+      const { projectId, takeId, favorite } = musicFavorite.parse(input);
+      return json(response, 200, await music.favorite(activeMusicProject(projectId).id, takeId, favorite));
+    }
+    if (music && url.pathname === "/api/music/fit") {
+      const { projectId, takeId, bpm, downbeat } = musicFit.parse(input);
+      return json(response, 200, await music.fit(activeMusicProject(projectId).id, takeId, bpm, downbeat));
+    }
     if (request.url === "/api/touch") return json(response, 200, await touchGesture(input));
     if (request.url === "/api/kick-audition" && values["kick-curves"]) {
       const project = app.snapshot();
@@ -1003,7 +1118,8 @@ const server = createServer((request, response) => {
     void handleAssets(request, response).catch(error => requestError(error, response));
     return;
   }
-  if (request.method === "GET" && request.url.startsWith("/api/waveform?")) {
+  if (request.method === "GET" && (request.url.startsWith("/api/waveform?") || request.url.startsWith("/api/music/"))) {
+    if (request.headers["sec-fetch-site"] && request.headers["sec-fetch-site"] !== "same-origin") return json(response, 403, { message: "Same-origin loopback request required" });
     void handle(request, response).catch(error => requestError(error, response));
     return;
   }
@@ -1026,12 +1142,24 @@ if (values.mcp) {
   await mkdir(resolve(data, "media-inbox"), { recursive: true, mode: 0o700 });
   await bridge.enable();
 }
-function shutdown() {
+const musicTransportPoll = music && setInterval(() => {
+  if (!music.pending || !nativeStatus.playing || audioOperations) return;
+  queue = queue.then(async () => {
+    if (music.pending && nativeStatus.playing) await transport({ action: "status" });
+  }).catch(error => { warning = error.message; });
+}, 1000);
+musicTransportPoll?.unref();
+let closing = false;
+async function shutdown() {
+  if (closing) return;
+  closing = true;
+  if (musicTransportPoll) clearInterval(musicTransportPoll);
   bridge?.close();
   previewController?.abort();
   native?.child.kill("SIGTERM");
   server.close();
   server.closeAllConnections();
+  try { await music?.close(); } catch (error) { console.error(error.message); }
   if (process.connected) process.disconnect();
 }
 process.once("SIGTERM", shutdown);

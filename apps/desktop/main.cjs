@@ -15,6 +15,7 @@ const args = process.argv.slice(scriptIndex + 1).filter(arg => !/^--(?:inspect|r
 const { values: options } = parseArgs({ args, options: {
   binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" },
   "library-root": { type: "string" }, "stretch-worklet": { type: "string" },
+  "music-donor": { type: "string" }, "music-models": { type: "string" },
   backend: { type: "string", default: "pulseaudio" }, promb: { type: "boolean" }, mcp: { type: "boolean" },
 } });
 const bundled = join(__dirname, "../../runtime");
@@ -39,7 +40,7 @@ function startComposer() {
   if (!options.binary || !options.assets) throw new Error("Supply --binary and --assets.");
   const args = ["--port", "0", "--data", data, "--backend", options.backend,
     "--kick-curves", "--samples", "--mix-effects", "--space3d", "--fm"];
-  for (const name of ["binary", "assets", "library-root", "stretch-worklet"]) {
+  for (const name of ["binary", "assets", "library-root", "stretch-worklet", "music-donor", "music-models"]) {
     if (options[name]) args.push(`--${name}`, resolve(options[name]));
   }
   if (options.mcp) args.push("--mcp");

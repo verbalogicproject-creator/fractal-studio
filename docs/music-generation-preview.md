@@ -1,0 +1,87 @@
+# Music Generation Studio on Linux
+
+The preview connects the existing Composer to the Creation Studio GPU broker
+and an arrangement profile of its ACE-Step 1.5 Turbo worker. It resolves the donor at launch so the private
+desktop package can share the installed Python environment and checkpoints
+without bundling them. The donor broker declares Apache-2.0. The helper and
+checkpoint terms are retained at their installed sources. The integration uses
+local execution and disables Hugging Face and Transformers downloads in the
+helper environment.
+
+## Preview workflow
+
+In the toolbar, open **Music Generation**. You can also select bars in the
+Playlist and right-click **Generate for this range…**, or open that action
+from an empty track. Choose the destination track, a part template, and the
+musical brief. Four- and eight-bar controls extend from the current target
+within the arrangement. Optional generation settings expose an exact seed
+and two sequential takes.
+
+Jobs wait while the native transport or a range export is active. Starting
+playback or exporting waits for an active job to finish or be cancelled. The
+worker holds the Fractal heavy-job lock, uses the donor's scoped process and
+preflight, and observes the 8 GiB host RAM floor while running. The Studio
+records failed and cancelled jobs and retains completed takes across restarts.
+
+Takes provide waveform and measured BPM/key, temporary gain for audition,
+and in-context preview mixed from a native range render. Fitting uses the
+pinned Signalsmith worklet off the Composer event loop. A detected first beat
+is a starting point for the downbeat marker. Click the waveform or set its time
+numerically and refit. Tempo changes inside the range, weak evidence, large
+tempo mismatch, drift, or insufficient source audio require manual handling.
+Use **Place fitted**, **Place as is**, or drag the take to the Playlist.
+Placement collects media into the project and creates one undo entry with an initial −6 dB clip gain for headroom.
+The portable bundle keeps the WAV and take provenance and reopens offline.
+
+Generated WAVs go under
+`/run/media/eyaln/Drive D/fractal-DAW/assets/AI-Genrated-Clips`. A separately
+configured library root uses its own `AI-Genrated-Clips` folder. Generation
+never places audio automatically. The authenticated local MCP attachment
+exposes `fractal.live.music.capabilities`, `music.plan`, `music.jobs`, `music.generate`,
+`music.cancel`, `music.fit`, and `music.place` under the same tool prefix.
+
+## Launch options
+
+Run `~/.local/bin/fractal-daw-music-studio` for the local desktop copy or open
+[the browser preview on port 5263](http://127.0.0.1:5263).
+
+For a custom launch, add `--music-donor /home/eyaln/Desktop/codex/my_project/creation-studio` and the
+pinned `--stretch-worklet` to a Linux desktop or Composer launch. The default
+models root is `/run/media/eyaln/Drive D/RAG-pipeline/models/ai-music`;
+`--music-models` can point an isolated preview at a different local installation.
+Composer needs `--samples`. Desktop supplies it automatically.
+
+## Qualification scope
+
+The installed PyTorch profile and its GPU-resident variation both crossed the
+8 GiB host-memory guard during loading. The arrangement profile passes the
+Turbo DiT checkpoint directly to CUDA, keeps the encoder and VAE on ACE's
+offload path, and skips the optional 1.7B planner. It runs eight steps at
+shift 1.0 with an explicit seed. The existing MCP generation call can supply
+the musical brief, key and selected range from an agent. The read-only
+`fractal.live.music.plan` tool previews the effective caption, tempo, duration
+and fitting before the explicit generation call, with the local planner off. The generator still consumes ACE's text embeddings.
+
+Real generation ran through Composer on the RTX 3060 at 145 BPM. Four bars
+fit to 317,793 frames after the detected 71.7 BPM pulse was interpreted as
+143.4 BPM. Eight bars fit to 635,586 frames from 140.3 BPM. The source key
+estimates differed from the requested key on at least one take and remained
+visible. Measured peak PyTorch allocation was approximately 5.6 GiB per job.
+Raw/fitted WAVs and the native four-bar arrangement mix are under
+`~/Downloads/Fractal-Music-Generation-Studio/`.
+
+The separate fixture walkthrough covered browser audition, generated media
+placement, live MCP discovery and take list, undo, and byte-identical portable
+reopen/export with the worker absent. The seeded shift comparison, GGUF evaluation, full vocal songs, MiniMax, context edits, and
+Demucs stem placement remain open. Owner listening and Windows are separate.
+
+
+The recorded qualification used the following local ACE-Step checkpoint
+digests on checkout `ca1e85f`. They identify the measured installation. The
+preview records the checkpoint names and helper digest at runtime.
+
+```text
+3f6e0797fad420a39bd33979eb6e840e30989e34a3794e843d23b60ec6e422d7  acestep-v15-turbo/model.safetensors
+0437e45c94563b09e13cb7a64478fc406947a93cb34a7e05870fc8dcd48e23fd  Qwen3-Embedding-0.6B/model.safetensors
+da17edb604c40deaf09e9b24974e590d1ca83a374070e5d0884cfa4bed9a99b0  vae/diffusion_pytorch_model.safetensors
+```

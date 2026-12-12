@@ -104,9 +104,13 @@ export function prepareStretch(worklet: string) {
   if (createHash("sha256").update(worklet).digest("hex") !== workletHash) {
     throw new Error("The Playlist requires the pinned Signalsmith Stretch 1.3.2 worklet");
   }
-  return (input: ResidentSample, percent: number, budget: number): ResidentSample => {
-    if (!Number.isInteger(percent) || percent < 50 || percent > 200) throw new Error("Invalid Playlist stretch");
-    const frames = Math.max(2, Math.round(input.frames * percent / 100));
+  return (input: ResidentSample, stretch: number | { frames: number; speed: number }, budget: number): ResidentSample => {
+    if (typeof stretch === "number" && !Number.isInteger(stretch)) throw new Error("Invalid Playlist stretch");
+    const frames = typeof stretch === "number" ? Math.max(2, Math.round(input.frames * stretch / 100)) : stretch.frames;
+    const speed = typeof stretch === "number" ? 100 / stretch : stretch.speed;
+    if (!Number.isSafeInteger(frames) || frames < 2 || !Number.isFinite(speed) || speed < 0.5 || speed > 2) {
+      throw new Error("Invalid stretch rate or frame count");
+    }
     const { rate, sha256 } = input;
     if (frames > rate * 30 || frames * input.channels.length > Math.min(3 * 1024 * 1024, budget)) {
       throw new Error("Stretched WAV exceeds the resident graph bounds");
@@ -114,7 +118,6 @@ export function prepareStretch(worklet: string) {
     const processor = Stretcher.create(rate, worklet);
     const [left, right = left] = input.channels;
     const warmup = Math.ceil(processor.latencyFrames / STRETCH_BLOCK) * STRETCH_BLOCK;
-    const speed = 100 / percent;
     processor.start(left, right, -warmup / rate, -warmup / rate * speed, speed, 0);
     for (let frame = -warmup; frame < 0; frame += STRETCH_BLOCK) processor.block(frame / rate);
     const channels = input.channels.map(() => new Float32Array(frames));
