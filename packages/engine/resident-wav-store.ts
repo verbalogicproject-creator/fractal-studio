@@ -65,34 +65,3 @@ export function encodeNativeResident(sample: ResidentSample): Buffer {
   }
   return bytes;
 }
-
-/** Write planar 48 kHz float PCM in small blocks for the native disk reader. */
-export async function writeNativeStream(path: string, sample: ResidentSample) {
-  const rate = 48000, frames = Math.max(2, Math.round(sample.frames * rate / sample.rate));
-  const file = await open(path, "wx", 0o600);
-  const header = Buffer.alloc(16), block = Buffer.alloc(4096 * 4);
-  header.write("FRS1");
-  header.writeUInt32LE(rate, 4);
-  header.writeUInt32LE(frames, 8);
-  header.writeUInt32LE(sample.channels.length, 12);
-  try {
-    const write = async (data: Buffer) => {
-      for (let offset = 0; offset < data.length;) {
-        const { bytesWritten } = await file.write(data, offset, data.length - offset);
-        if (!bytesWritten) throw new Error("Short write to prepared Playlist PCM");
-        offset += bytesWritten;
-      }
-    };
-    await write(header);
-    for (const source of sample.channels) for (let start = 0; start < frames; start += 4096) {
-      const count = Math.min(4096, frames - start);
-      for (let index = 0; index < count; index++) {
-        const position = (start + index) * sample.rate / rate;
-        const first = Math.min(source.length - 1, Math.floor(position));
-        const second = Math.min(source.length - 1, first + 1);
-        block.writeFloatLE(source[first] + (source[second] - source[first]) * (position - first), index * 4);
-      }
-      await write(block.subarray(0, count * 4));
-    }
-  } finally { await file.close(); }
-}

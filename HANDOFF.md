@@ -3,8 +3,10 @@
 The local Electron package now runs the existing Composer and native host.
 New, Open, Open Recent, Save As, WAV export and missing WAV recovery use the
 desktop project workflow. See the [build and test guide](docs/desktop-preview.md).
-Port 5248 continues to serve the browser preview. Long-media collection
-and the production palette are the next milestone work.
+Port 5248 continues to serve the earlier browser preview. The next preview
+also includes [streamed media collection and portable archives](docs/a19-disk-streaming.md).
+A 190-second source survived a fresh-folder reopen and produced a
+byte-identical late-range render. Physical listening remains open.
 
 # Consolidated roadmap — Assets Browser, Mixer menus and audio import
 

@@ -1,8 +1,8 @@
 const { app, BrowserWindow, dialog, ipcMain, Menu, session } = require("electron");
 const { fork } = require("node:child_process");
-const { randomUUID } = require("node:crypto");
-const { createReadStream, createWriteStream, existsSync } = require("node:fs");
-const { mkdir, open, readFile, rename, rm, stat, writeFile } = require("node:fs/promises");
+const { createHash, randomUUID } = require("node:crypto");
+const { createReadStream, createWriteStream, existsSync, mkdirSync, realpathSync } = require("node:fs");
+const { open, readFile, rename, rm, stat, writeFile } = require("node:fs/promises");
 const { basename, dirname, extname, join, resolve } = require("node:path");
 const { pipeline } = require("node:stream/promises");
 const { parseArgs } = require("node:util");
@@ -23,7 +23,12 @@ if (existsSync(packagedBinary)) {
   options.binary ??= packagedBinary;
   options.assets ??= join(bundled, "composer");
 }
-const data = resolve(options.data ?? join(app.getPath("userData"), "projects"));
+const appData = app.getPath("userData");
+const data = resolve(options.data ?? join(appData, "projects"));
+mkdirSync(data, { recursive: true, mode: 0o700 });
+const profile = join(appData, "desktop", createHash("sha256").update(realpathSync(data)).digest("hex"));
+mkdirSync(profile, { recursive: true, mode: 0o700 });
+app.setPath("userData", profile);
 const recentFile = join(data, "desktop-recent.json");
 const token = randomUUID();
 let child, origin, window, pendingFileAction = false;
@@ -187,7 +192,6 @@ function registerFileActions() {
 }
 
 async function launch() {
-  await mkdir(data, { recursive: true, mode: 0o700 });
   try {
     const paths = JSON.parse(await readFile(recentFile, "utf8"));
     if (Array.isArray(paths)) recent = paths.filter(path => typeof path === "string").slice(0, 8);

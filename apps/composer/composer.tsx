@@ -719,10 +719,11 @@ function Composer({ initial }: { initial: State }) {
       if ((await window.fractalDesktop.saveProject()).completed) setNotice("Saved a portable copy with its samples.");
       return;
     }
-    const response = await fetch("/api/bundle");
-    if (!response.ok) throw new Error((await response.json()).message);
-    downloadBlob(await response.blob(), `${p.name.replace(/[^\p{L}\p{N} ._-]/gu, "_")}.fractal`);
-    setNotice("Saved a portable copy with its samples.");
+    const link = document.createElement("a");
+    link.href = "/api/bundle";
+    link.download = `${p.name.replace(/[^\p{L}\p{N} ._-]/gu, "_")}.fractal`;
+    link.click();
+    setNotice("Downloading a portable copy with its samples.");
   }
   async function exportWav(range?: { start: number; end: number }) {
     if (window.fractalDesktop) {

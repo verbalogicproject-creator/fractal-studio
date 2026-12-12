@@ -1,9 +1,10 @@
 // Thin loopback preview adapter over the real application/native authority.
 // No simulated song store. Production Electron shell can consume the same service.
 import { createServer } from "node:http";
-import { constants, createReadStream } from "node:fs";
+import { constants, createReadStream, createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
-import { readFile, writeFile, mkdir, rename, mkdtemp, rm, readdir, open, lstat } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { readFile, writeFile, mkdir, rename, mkdtemp, rm, readdir, open, lstat, statfs } from "node:fs/promises";
 import { resolve, basename, extname } from "node:path";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -17,15 +18,16 @@ import { createStarter } from "../packages/engine/starter.ts";
 import { defaultKickClick, prepareKickClicks } from "../packages/engine/kick-click.ts";
 import { automationGrid, frameAtTick, replaceTouch, splitAutomationPoint, tickAtFrame } from "../packages/engine/automation.ts";
 import { barAt, meterSegments } from "../packages/engine/musical-grid.ts";
-import { createAssetLibrary, convertAudioUpload, inputAudioFormat } from "./composer-assets.mjs";
+import { createAssetLibrary, convertAudioUpload, withPlaylistAudio } from "./composer-assets.mjs";
 import { createComposerMcp } from "./composer-mcp-bridge.ts";
 import { MAX_FRAME_BYTES } from "../packages/project/src/mcp.ts";
 import { clipStretch } from "../packages/project/src/model.ts";
 import { prepareStretch } from "../packages/engine/playlist-stretch.ts";
 import { compileProject, encodePlan, playlistWavKey } from "../packages/engine/compile-project.ts";
 import { Context, ProjectService, commands, errorData, parseEnvelope, actions, entitySchema, array, discoverCommands, mixerChannelNumbers, MAX_FX_CHANNEL, isInsertBypassed, id, num, bool, str, object, choice, union, tick } from "../packages/project/src/index.ts";
-import { collectResidentWav, encodeNativeResident, loadResidentWav, writeNativeStream } from "../packages/engine/resident-wav-store.ts";
-import { encodeBundle, maxBundleBytes, missingSamples, openBundle } from "../packages/engine/composition-bundle.ts";
+import { collectResidentWav, encodeNativeResident, loadResidentWav } from "../packages/engine/resident-wav-store.ts";
+import { missingSamples, openCollection, streamBundle } from "../packages/engine/composition-bundle.ts";
+import { collectPlaylistWav, inspectPlaylistWav, maxPlaylistWavBytes, playlistWavLayout, preparePlaylistPcm } from "../packages/engine/playlist-wav-store.ts";
 import { maxPlaylistWavSeconds, maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
 import { encode, decode, loadProject, saveProject } from "../packages/project/src/persistence.ts";
 import { createModuleAuthority, initialState, toNormalized } from "../../module-sdk/src/index.ts";
@@ -120,6 +122,21 @@ async function getNative() { native ??= new Native(); await native.ready; return
 const residentDirectory = resolve(data, "media");
 const assetLibrary = createAssetLibrary(resolve(values["library-root"] ?? fileURLToPath(new URL("../../assets", import.meta.url))), residentDirectory);
 let previewController;
+const waveforms = new Map();
+function rememberWaveform(hash, work) {
+  waveforms.set(hash, work);
+  if (waveforms.size > 128) waveforms.delete(waveforms.keys().next().value);
+}
+let waveformQueue = Promise.resolve();
+function waveformSummary(hash) {
+  const cached = waveforms.get(hash);
+  if (cached) return cached;
+  const work = waveformQueue.then(() => inspectPlaylistWav(residentDirectory, hash));
+  waveformQueue = work.catch(() => {});
+  rememberWaveform(hash, work);
+  void work.catch(() => { if (waveforms.get(hash) === work) waveforms.delete(hash); });
+  return work;
+}
 async function withPreparedProject(project, work) {
   const load = async (hash, seconds = 30) => {
     const media = project.media.find(item => item.sha256 === hash && item.path === `media/${hash}.wav`);
@@ -127,8 +144,10 @@ async function withPreparedProject(project, work) {
     return loadResidentWav(residentDirectory, hash, seconds);
   };
   const prepared = await prepareKickClicks(project, definitions, load);
-  const folder = await mkdtemp(resolve(tmpdir(), "fractal-project-prepared-"));
+  const folder = await mkdtemp(resolve(data, ".prepared-"));
   try {
+    const space = await statfs(folder);
+    let pcmBytes = 0;
     const paths = new Map();
     let budget = 6 * 1024 * 1024;
     const media = new Map(), streamed = new Set();
@@ -144,18 +163,21 @@ async function withPreparedProject(project, work) {
     }
     for (const [key, { hash, percent, instrument }] of media) {
       const limit = instrument ? 30 : maxPlaylistWavSeconds;
-      let sample = prepared.derived.get(hash) ?? await load(hash, limit);
       const path = resolve(folder, `${key}.f32`);
-      if (percent !== 100) {
-        if (!stretch) throw new Error("Playlist stretch backend is unavailable");
-        sample = stretch(sample, percent, budget);
-      }
-      const values = sample.frames * sample.channels.length;
-      if (!instrument && percent === 100 && (sample.frames > sample.rate * 30 || values > Math.min(budget, 3 * 1024 * 1024))) {
-        await writeNativeStream(path, sample);
+      const layout = instrument || percent !== 100 ? undefined : await playlistWavLayout(residentDirectory, hash);
+      if (layout && (layout.byteLength > maxResidentWavBytes || layout.frames > layout.rate * 30 ||
+          layout.frames * layout.count > Math.min(budget, 3 * 1024 * 1024))) {
+        pcmBytes += 16 + Math.max(2, Math.round(layout.frames * 48000 / layout.rate)) * layout.count * 4;
+        if (pcmBytes > 2 * 1024 ** 3 || pcmBytes > space.bavail * space.bsize) throw new Error("Prepared Playlist PCM exceeds the graph disk budget");
+        await preparePlaylistPcm(residentDirectory, hash, path);
         streamed.add(key);
       } else {
-        budget -= values;
+        let sample = prepared.derived.get(hash) ?? await load(hash, limit);
+        if (percent !== 100) {
+          if (!stretch) throw new Error("Playlist stretch backend is unavailable");
+          sample = stretch(sample, percent, budget);
+        }
+        budget -= sample.frames * sample.channels.length;
         if (budget < 0) throw new Error("Resident sample graph memory bound exceeded");
         await writeFile(path, encodeNativeResident(sample), { flag: "wx" });
       }
@@ -472,11 +494,17 @@ async function importRackSample(bytes, { name, revision, mode, numberFx = false 
 async function importLibraryAsset(input, playlist) {
   const project = app.snapshot();
   if (input.projectId !== project.id || input.expectedRevision !== project.revision) throw new Error("Project changed before asset import");
-  const { bytes, name } = await assetLibrary.audio(input.assetId, project);
-  if (!playlist) return importRackSample(bytes, { name, revision: input.expectedRevision, mode: "hit", numberFx: true });
+  if (!playlist) {
+    const { bytes, name } = await assetLibrary.audio(input.assetId, project);
+    return importRackSample(bytes, { name, revision: input.expectedRevision, mode: "hit", numberFx: true });
+  }
   const numbers = mixerChannelNumbers(project.mixers);
   const mixerId = project.mixers.find(item => numbers.get(item.id) === input.fxChannel)?.id;
-  return importPlaylistWav(bytes, { name, projectId: input.projectId, revision: input.expectedRevision, start: input.start, mixerId, laneId: input.laneId, fit: input.fit });
+  return assetLibrary.withInput(input.assetId, project, (file, info, extension, name) => {
+    if (info.size > maxPlaylistWavBytes) throw new Error("Audio input exceeds the 512 MiB file limit");
+    return withPlaylistAudio(file.createReadStream({ autoClose: false }), extension, data, source =>
+      importPlaylistWav(source, { name, projectId: input.projectId, revision: input.expectedRevision, start: input.start, mixerId, laneId: input.laneId, fit: input.fit }));
+  });
 }
 
 const assetTarget = { projectId: id, expectedRevision: num(0, Number.MAX_SAFE_INTEGER, true), assetId: str("^[a-f0-9]{64}$", 64) };
@@ -498,7 +526,7 @@ class PlaylistFitRequired extends Error {
   }
 }
 
-async function importPlaylistWav(bytes, { projectId, revision, start, mixerId, name, laneId, fit }) {
+async function importPlaylistWav(source, { projectId, revision, start, mixerId, name, laneId, fit }) {
   const project = app.snapshot();
   if (!name || projectId !== project.id || revision !== project.revision || !Number.isSafeInteger(start) || start < 0 || start >= project.end ||
       !project.mixers.some(item => item.id === mixerId) || (laneId != null && !project.lanes.some(item => item.id === laneId))) {
@@ -510,15 +538,16 @@ async function importPlaylistWav(bytes, { projectId, revision, start, mixerId, n
   let sourceLength;
   let collected;
   try {
-    collected = await collectResidentWav(residentDirectory, bytes, sample => {
+    collected = await collectPlaylistWav(residentDirectory, source, sample => {
       sourceLength = Math.max(1, Math.ceil(sample.frames / sample.rate * sourceBpm * project.ppq / 60));
       if (sourceLength > availableLength && !fit) throw new PlaylistFitRequired(sourceLength, availableLength);
-    }, maxPlaylistWavSeconds);
+    });
   } catch (error) {
     if (error instanceof PlaylistFitRequired) return { fitRequired: true, sourceLength: error.sourceLength, availableLength: error.availableLength };
     throw error;
   }
   const { filename, sample } = collected;
+  rememberWaveform(sample.sha256, Promise.resolve(sample));
   const mediaPath = `media/${filename}`, previous = project.media.find(item => item.path === mediaPath);
   const contentId = previous?.id ?? `media-${sample.sha256}`;
   const key = randomUUID(), placementId = `audio-${key}`, target = laneId ?? `lane-${key}`;
@@ -541,7 +570,7 @@ async function importPlaylistWav(bytes, { projectId, revision, start, mixerId, n
   return { ...receipt, placementId, warning };
 }
 
-async function readMcpInbox(file, extension, maxBytes) {
+async function withMcpInbox(file, extension, consume) {
   if (!file.toLowerCase().endsWith(extension) || basename(file) !== file || /[\\/\x00-\x1f]/.test(file)) {
     throw new Error(`Provide a ${extension} filename in the project media-inbox`);
   }
@@ -550,16 +579,8 @@ async function readMcpInbox(file, extension, maxBytes) {
   const input = await open(resolve(inbox, file), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const info = await input.stat();
-    if (!info.isFile() || info.size > maxBytes) throw new Error("Input file is outside the import bounds");
-    const buffer = Buffer.alloc(info.size + 1);
-    let cursor = 0;
-    while (cursor < buffer.length) {
-      const { bytesRead } = await input.read(buffer, cursor, buffer.length - cursor, cursor);
-      if (!bytesRead) break;
-      cursor += bytesRead;
-    }
-    if (cursor !== info.size) throw new Error("Input file changed while being read");
-    return buffer.subarray(0, cursor);
+    if (!info.isFile()) throw new Error("Input is not a regular file");
+    return await consume(input, info);
   } finally { await input.close(); }
 }
 
@@ -729,14 +750,20 @@ function composerTools() {
       return session();
     }),
     tool("project.open_bundle", "Open a portable Fractal bundle from the project media-inbox.", object({ file: str(undefined, 200) }), async ({ file }) => {
-      const text = (await readMcpInbox(file, ".fractal", maxBundleBytes)).toString("utf8");
-      await switchProject(await openBundle(text, residentDirectory));
+      const candidate = await withMcpInbox(file, ".fractal", input =>
+        openCollection(input.createReadStream({ autoClose: false }), residentDirectory));
+      await switchProject(candidate);
       return session();
     }),
     tool("project.collect", "Write a portable Fractal bundle in the Composer project folder.", object({}), async () => {
       const project = current();
       const path = resolve(data, `collected-${randomUUID()}.fractal`);
-      await writeFile(path, await encodeBundle(app, residentDirectory), { flag: "wx", mode: 0o600 });
+      const temporary = path + ".tmp";
+      const { contents } = await streamBundle(app, residentDirectory);
+      try {
+        await pipeline(Readable.from(contents, { objectMode: false }), createWriteStream(temporary, { flags: "wx", mode: 0o600 }));
+        await rename(temporary, path);
+      } finally { await rm(temporary, { force: true }); }
       return { path, projectId: project.id, revision: project.revision };
     }),
     ...(values.samples ? [
@@ -753,10 +780,12 @@ function composerTools() {
         const project = current(), numbers = mixerChannelNumbers(project.mixers);
         const mixerId = project.mixers.find(item => numbers.get(item.id) === fxChannel)?.id;
         const extension = extname(file);
-        inputAudioFormat(extension);
-        const bytes = await convertAudioUpload(await readMcpInbox(file, extension.toLowerCase(), maxResidentWavBytes), extension);
-        return importPlaylistWav(bytes, {
-          projectId, revision: expectedRevision, start, mixerId, laneId, fit, name: basename(file, extension).trim().slice(0, 120) || "Audio clip",
+        return withMcpInbox(file, extension.toLowerCase(), (input, info) => {
+          if (info.size > maxPlaylistWavBytes) throw new Error("Audio input exceeds the 512 MiB file limit");
+          return withPlaylistAudio(input.createReadStream({ autoClose: false }), extension, data, source =>
+            importPlaylistWav(source, {
+              projectId, revision: expectedRevision, start, mixerId, laneId, fit, name: basename(file, extension).trim().slice(0, 120) || "Audio clip",
+            }));
         });
       })] : []),
   ];
@@ -779,23 +808,15 @@ async function handle(request, response) {
     if (!project.media.some(item => item.sha256 === hash && audioMedia.has(item.id))) {
       return json(response, 404, { message: "Playlist WAV unavailable" });
     }
-    const { frames, channels } = await loadResidentWav(residentDirectory, hash, maxPlaylistWavSeconds);
-    const bins = Math.min(frames, 192);
-    const peaks = Array.from({ length: bins }, (_, bin) => {
-      const start = Math.floor(bin * frames / bins), end = Math.floor((bin + 1) * frames / bins);
-      let low = 0, high = 0;
-      for (const channel of channels) for (let frame = start; frame < end; frame++) {
-        low = Math.min(low, channel[frame]); high = Math.max(high, channel[frame]);
-      }
-      return [low, high];
-    });
+    const { peaks } = await waveformSummary(hash);
     return json(response, 200, { peaks });
   }
   if (request.method === "GET" && request.url === "/api/archive") { response.writeHead(200, { "Content-Type": "application/json", "Content-Disposition": 'attachment; filename="composition.fractal.json"' }); return response.end(encode(app)); }
   if (request.method === "GET" && request.url === "/api/bundle") {
-    const bundle = await encodeBundle(app, residentDirectory);
-    response.writeHead(200, { "Content-Type": "application/json", "Content-Disposition": 'attachment; filename="Composition.fractal"' });
-    return response.end(bundle);
+    const { byteLength, contents } = await streamBundle(app, residentDirectory);
+    response.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": byteLength,
+      "Content-Disposition": 'attachment; filename="Composition.fractal"' });
+    return pipeline(Readable.from(contents, { objectMode: false }), response);
   }
   if (request.method === "POST") {
     const url = new URL(request.url, origin);
@@ -805,14 +826,16 @@ async function handle(request, response) {
       return json(response, 200, await importLibraryAsset((playlist ? assetPlaylist : assetRack).parse(input), playlist));
     }
     if (url.pathname === "/api/audio-clip" && values.samples) {
-      const bytes = await convertAudioUpload(await readBody(request, maxResidentWavBytes), url.searchParams.get("format") ?? ".wav");
+      const format = url.searchParams.get("format") ?? ".wav";
       const input = {
         projectId: url.searchParams.get("projectId") ?? app.snapshot().id, revision: Number(url.searchParams.get("revision")),
         start: Number(url.searchParams.get("start")), mixerId: url.searchParams.get("mixerId"), laneId: url.searchParams.get("laneId"),
         fit: url.searchParams.get("fit") ?? undefined,
         name: (url.searchParams.get("name") || "WAV clip").trim().slice(0, 120),
       };
-      return json(response, 200, await importPlaylistWav(bytes, input));
+      if (Number(request.headers["content-length"]) > maxPlaylistWavBytes) throw new Error("Audio input exceeds the 512 MiB file limit");
+      const result = await withPlaylistAudio(request, format, data, source => importPlaylistWav(source, input));
+      return json(response, 200, result);
     }
     if (url.pathname === "/api/kick-click" && values.samples && values["kick-curves"]) {
       const project = app.snapshot(), instanceId = url.searchParams.get("instanceId");
@@ -841,17 +864,15 @@ async function handle(request, response) {
     }
     if (request.url === "/api/relink") {
       const project = app.snapshot();
-      const bytes = await readBody(request, maxResidentWavBytes);
-      await collectResidentWav(residentDirectory, bytes, sample => {
+      await collectPlaylistWav(residentDirectory, request, sample => {
         if (!project.media.some(item => item.path === `media/${sample.sha256}.wav`)) throw new Error("This WAV does not match any sample in the open project");
-      }, maxPlaylistWavSeconds);
+      });
       const missing = await missingSamples(project, residentDirectory);
       warning = missing.length ? `${missing.length} project sample(s) still missing` : "";
       return json(response, 200, { missing });
     }
     if (request.url === "/api/open-bundle") {
-      const text = (await readBody(request, maxBundleBytes)).toString("utf8");
-      const candidate = await openBundle(text, residentDirectory);
+      const candidate = await openCollection(request, residentDirectory);
       await switchProject(candidate);
       return json(response, 200, { opened: true, warning });
     }
@@ -958,6 +979,10 @@ const server = createServer((request, response) => {
   }
   if (values.samples && request.method === "GET" && request.url.startsWith("/api/assets/")) {
     void handleAssets(request, response).catch(error => requestError(error, response));
+    return;
+  }
+  if (request.method === "GET" && request.url.startsWith("/api/waveform?")) {
+    void handle(request, response).catch(error => requestError(error, response));
     return;
   }
   queue = queue.then(() => handle(request, response)).catch(error => requestError(error, response));

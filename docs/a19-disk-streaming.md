@@ -29,3 +29,31 @@ qualification remain open.
 
 The build uses the existing native Composer inputs and the optional
 [stretch worklet](a19-playlist-stretch.md).
+
+## Milestone 2 long-media update
+
+Playlist imports now stage WAV, AIFF and MP3 on disk. WAV preserves its
+source bytes. FFmpeg decodes AIFF or MP3 to bounded PCM blocks which are
+collected as a WAV. The Playlist, Assets placement and MCP inbox share
+this path. SHA-256 identifies the collected media. Waveform summaries use
+192 bins, with reads scheduled independently of the project command queue.
+Native preparation writes device-rate PCM in blocks for the existing
+background ring. The one-WAV rack instrument retains its resident limits.
+
+Each Playlist input is limited to 512 MiB and 20 minutes. Prepared PCM is
+limited by available storage and a 2 GiB per-graph budget. Portable Save As
+uses the streamed `FRACTAL2` format with a 4 GiB total limit. This build
+continues to open earlier JSON bundles. It validates archive sizes, media
+identities and record boundaries before switching projects. Older previews
+require their original JSON bundles. The existing resident stretch path
+still applies to short clips.
+
+The Linux test collected a 190-second WAV of 36,480,078 bytes, rendered a
+late bar, exported a 36,491,580-byte project bundle, and reopened into a
+fresh directory. The late-bar native export matched byte-for-byte. A
+late null-device playback check reported zero stream underruns across
+three callbacks. A long MP3 decoded to WAV above 32 MiB, and placement
+from the Assets Browser passed. The browser and packaged Electron checks
+also exercised portable Save As and reopen. The long-media WAV is at
+`~/Downloads/Fractal-Desktop-Preview/Fractal-Long-Media-Late-Range.wav`.
+Sustained device playback and long-clip stretch remain open.

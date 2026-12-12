@@ -39,7 +39,7 @@ public:
     file.read(magic.data(),magic.size());
     for(auto* field:{&rate,&frames,&channels})file.read(reinterpret_cast<char*>(field),sizeof(*field));
     if(!file||std::endian::native!=std::endian::little||magic!=std::array<char,4>{'F','R','S','1'}||
-      rate!=48000||frames<2||frames>48000*180||(channels!=1&&channels!=2)) throw std::invalid_argument("Invalid streamed Playlist PCM");
+      rate!=48000||frames<2||frames>48000*20*60||(channels!=1&&channels!=2)) throw std::invalid_argument("Invalid streamed Playlist PCM");
     sourceFrames=frames;
     file.seekg(0,std::ios::end);
     if(file.tellg()!=std::streamoff(16+sourceFrames*channels*sizeof(float))) throw std::invalid_argument("Truncated streamed Playlist PCM");

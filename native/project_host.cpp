@@ -96,6 +96,7 @@ void u32(std::ostream& out,std::uint32_t value){for(int i=0;i<4;i++)out.put(char
 void u16(std::ostream& out,std::uint16_t value){out.put(char(value&255));out.put(char(value>>8));}
 void render(const fractal::project::Plan& plan,const std::string& path,std::uint64_t first,std::uint64_t end) {
   if(first>=end||end>plan.frames)throw std::invalid_argument("Export range outside project");
+  if(end-first>(UINT32_MAX-36)/8)throw std::invalid_argument("Export range exceeds the RIFF WAV size limit");
   if(std::filesystem::exists(path))throw std::runtime_error("Refusing existing render destination");
   fractal::project::Graph graph(plan);std::ofstream out(path,std::ios::binary);if(!out)throw std::runtime_error("Cannot create render");
   // IEEE float WAV preserves mix intent; the device output guard is separately reported.
