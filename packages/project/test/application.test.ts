@@ -149,3 +149,33 @@ test("explicit FX numbers preserve legacy strips across routing, undo and replay
   assert.equal(app.snapshot().sources[0].mixerId, "master");
   assert.equal(app.snapshot().mixers.length, earlier.size + 1);
 });
+
+test("duplicating a Master-routed sound preserves the shared path and pastes only compatible settings", async () => {
+  const initial = (await fixture()).snapshot();
+  initial.sources[0].instrument.availability = "available";
+  const app = new Application(initial);
+  await app.execute(envelope(app, "master", [{ type: "source.route", args: { sourceId: "bass", mixerId: "master" } }]));
+  const settings = app.snapshot().sources[0].instrument;
+  const duplicate: Command = { type: "source.duplicate_sound", args: {
+    sourceId: "bass", newSourceId: "bassCopy", newMixerId: "copyChannel", instrumentId: "copySynth",
+    insertIds: [], sendIds: [], connectionIds: [], name: "Psy Bass copy",
+  } };
+  await app.execute(envelope(app, "duplicateMaster", [duplicate]));
+  const copy = app.snapshot().sources.find(s => s.id === "bassCopy")!;
+  const strip = app.snapshot().mixers.find(m => m.id === "copyChannel")!;
+  assert.equal(copy.name, "Psy Bass copy");
+  assert.equal(copy.mixerId, strip.id);
+  assert.equal(strip.outputId, "master");
+  assert.deepEqual(strip.inserts, []);
+  const snapshot = canonical(app.snapshot());
+  await assert.rejects(app.execute(envelope(app, "incompatible", [{
+    type: "source.settings.apply", args: { sourceId: copy.id, settings: { ...settings, stateVersion: settings.stateVersion + 1 } },
+  }])), { code: "UNAVAILABLE" });
+  assert.equal(canonical(app.snapshot()), snapshot);
+  const adjusted = { ...settings, state: { cutoff: .8 } };
+  await app.execute(envelope(app, "pasteSound", [{ type: "source.settings.apply", args: { sourceId: copy.id, settings: adjusted } }]));
+  assert.deepEqual(app.snapshot().sources.find(s => s.id === copy.id)?.instrument, { ...copy.instrument, state: adjusted.state });
+  assert.deepEqual(app.snapshot().sources[0].instrument, settings);
+  await app.execute(envelope(app, "undoSound", [], "undo"));
+  assert.deepEqual(app.snapshot().sources.find(s => s.id === copy.id), copy);
+});

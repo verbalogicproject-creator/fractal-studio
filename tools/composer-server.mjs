@@ -100,11 +100,11 @@ class Native {
     });
   }
   fail(error) { this.dead = true; this.rejectReady(error); for (const p of this.pending.splice(0)) { clearTimeout(p.timer); p.no(error); } nativeStatus = { ...nativeStatus, playing: false, error: error.message }; }
-  async send(line) {
+  async send(line, timeoutMs = 15000) {
     await this.ready; if (this.dead) throw new Error("Native host unavailable; restart preview");
     if (this.pending.length >= 32) throw new Error("Native control queue full");
     return new Promise((yes, no) => {
-      const timer = setTimeout(() => { this.child.kill("SIGTERM"); this.fail(new Error("Native host response timed out")); }, 15000);
+      const timer = setTimeout(() => { this.child.kill("SIGTERM"); this.fail(new Error("Native host response timed out")); }, timeoutMs);
       this.pending.push({ yes, no, timer }); this.child.stdin.write(line + "\n");
     });
   }
@@ -165,7 +165,10 @@ async function prepare(frame = 0, loopEnd = undefined) {
     const path = resolve(folder, "project.plan");
     await writeFile(path, encodePlan(plan), { flag: "wx" });
     const latency = plan.latency ?? 0;
-    nativeStatus = await (await getNative()).send(loopEnd === undefined ? `prepare ${JSON.stringify(path)} ${frame + latency}` : `loop ${JSON.stringify(path)} ${frame + latency} ${loopEnd + latency}`);
+    const command = loopEnd === undefined ? `prepare ${JSON.stringify(path)} ${frame + latency}`
+      : `loop ${JSON.stringify(path)} ${frame + latency} ${loopEnd + latency}`;
+    // Positioned playback can pre-roll two complete DSP graphs for a loop.
+    nativeStatus = await (await getNative()).send(command, frame ? 60000 : undefined);
     outputLatency = latency;
     preparedRevision = project.revision;
     planFrames = plan.frames;
@@ -341,7 +344,9 @@ async function executeCommand(input, preview = false, human = true) {
   let deliveryWarning = "";
   if (native && !native.dead && receipt.revision !== before) {
     try {
-      if (!nativeStatus.looping && preparedRevision === before && input.operation === "edit" && input.commands.length === 1 && input.commands[0].type === "instance.parameters") {
+      if (preparedRevision === before && input.operation === "edit" && input.commands.every(command => command.type === "loop.set")) {
+        preparedRevision = receipt.revision;
+      } else if (!nativeStatus.looping && preparedRevision === before && input.operation === "edit" && input.commands.length === 1 && input.commands[0].type === "instance.parameters") {
         const edit = input.commands[0].args;
         const current = app.snapshot().sources.find(source => source.instrument.id === edit.instanceId)?.instrument;
         const changes = current?.state.kickCurves ? edit.values.filter(value => curveUsesControl(value.parameterId)) : edit.values;
@@ -357,9 +362,11 @@ async function executeCommand(input, preview = false, human = true) {
 async function transport(input) {
   if (input.action === "play" || input.action === "seek" || input.action === "loop") {
     await releaseTouch();
-    const project = app.snapshot(), tick = input.tick ?? 0;
+    const project = app.snapshot();
+    const savedLoop = input.action === "play" && input.tick === undefined && project.loop.enabled ? project.loop : undefined;
+    const tick = input.tick ?? savedLoop?.start ?? 0;
     if (!Number.isSafeInteger(tick) || tick < 0 || tick >= project.end) throw new Error("Seek is outside the song");
-    const end = input.action === "loop" ? input.end : undefined;
+    const end = input.action === "loop" ? input.end : savedLoop?.end;
     if (input.action === "loop" && (!Number.isSafeInteger(end) || end <= tick || end > project.end)) throw new Error("Loop is outside the song");
     const play = input.action !== "seek" || nativeStatus.playing;
     await prepare(frameAtTick(project.tempo, tick), end === undefined ? undefined : frameAtTick(project.tempo, end));
@@ -421,24 +428,24 @@ function setWorkspace(input, actor) {
   return result;
 }
 
-async function importPlaylistWav(bytes, { projectId, revision, start, mixerId, name }) {
+async function importPlaylistWav(bytes, { projectId, revision, start, mixerId, name, laneId }) {
   const project = app.snapshot();
   if (!name || projectId !== project.id || revision !== project.revision || !Number.isSafeInteger(start) || start < 0 || start >= project.end ||
-      !project.mixers.some(item => item.id === mixerId)) throw new Error("Playlist position or FX strip is unavailable");
+      !project.mixers.some(item => item.id === mixerId) || (laneId != null && !project.lanes.some(item => item.id === laneId))) {
+    throw new Error("Playlist position, track or FX strip is unavailable");
+  }
   const { filename, sample } = await collectResidentWav(residentDirectory, bytes, undefined, maxPlaylistWavSeconds);
   const sourceBpm = project.tempo.findLast(item => item.tick <= start).bpm;
   const sourceLength = Math.max(1, Math.ceil(sample.frames / sample.rate * sourceBpm * project.ppq / 60));
   const mediaPath = `media/${filename}`, previous = project.media.find(item => item.path === mediaPath);
   const contentId = previous?.id ?? `media-${sample.sha256}`;
-  const key = randomUUID(), placementId = `audio-${key}`, laneId = `lane-${key}`;
+  const key = randomUUID(), placementId = `audio-${key}`, target = laneId ?? `lane-${key}`;
   const commands = [];
   if (!previous) commands.push({ type: "media.add", args: { id: contentId, path: mediaPath, sha256: sample.sha256,
     availability: "available", licence: "user-supplied", provenance: name } });
-  commands.push(
-    { type: "lane.add", args: { id: laneId, name } },
-    { type: "placement.add", args: { id: placementId, laneId, kind: "audio", contentId, start,
-      duration: Math.min(sourceLength, project.end - start), offset: 0, audio: { mixerId, sourceBpm, sourceLength } } },
-  );
+  if (laneId == null) commands.push({ type: "lane.add", args: { id: target, name } });
+  commands.push({ type: "placement.add", args: { id: placementId, laneId: target, kind: "audio", contentId, start,
+    duration: Math.min(sourceLength, project.end - start), offset: 0, audio: { mixerId, sourceBpm, sourceLength } } });
   await releaseTouch();
   if (native && !native.dead) { nativeStatus = await native.send("pause"); preparedRevision = -1; }
   const receipt = await app.execute({ projectId: project.id, expectedRevision: revision, key: `import-${key}`,
@@ -473,6 +480,7 @@ function composerTools() {
   const current = () => app.snapshot();
   const range = object({ start: tick, end: tick });
   const expectation = { projectId: id, expectedRevision: num(0, Number.MAX_SAFE_INTEGER, true) };
+  const mediaImport = { ...expectation, file: str(undefined, 200), start: tick, fxChannel: num(0, 63, true) };
   async function liveExport(input) {
     const project = current(), result = await exportWav(input);
     return { ...result, projectId: project.id, revision: project.revision, path: resolve(data, basename(result.url)),
@@ -510,7 +518,7 @@ function composerTools() {
     }, true),
     tool("workspace.set", "Focus a project target or select a range in the Composer without creating an undo step.",
       object({ ...expectation, selected: array(entitySchema, 256), focus: str(), range }), input => setWorkspace(input, "mcp")),
-    tool("transport", "Play, pause, stop, seek, loop or inspect native transport. Ticks are relative to song start.", union(
+    tool("transport", "Play, pause, stop, seek, loop or inspect native transport. Play without a tick uses the saved project loop. Ticks are relative to song start.", union(
       object({ action: choice("play", "pause", "stop", "status") }),
       object({ action: choice("play", "seek"), tick }),
       object({ action: choice("loop"), tick, end: tick }),
@@ -581,14 +589,14 @@ function composerTools() {
       await writeFile(path, await encodeBundle(app, residentDirectory), { flag: "wx", mode: 0o600 });
       return { path, projectId: project.id, revision: project.revision };
     }),
-    ...(values.samples ? [tool("media.import", "Import a WAV from the project media-inbox into the Playlist on a numbered FX strip.",
-      object({ ...expectation, file: str(undefined, 200), start: tick, fxChannel: num(0, 63, true) }), async input => {
-        const { file, fxChannel, start, projectId, expectedRevision } = input;
+    ...(values.samples ? [tool("media.import", "Import a WAV from the project media-inbox at a Playlist tick on a numbered FX strip. Supply a lane ID to use an existing track.",
+      union(object({ ...mediaImport, laneId: id }), object(mediaImport)), async input => {
+        const { file, fxChannel, start, projectId, expectedRevision, laneId } = input;
         const project = current(), numbers = mixerChannelNumbers(project.mixers);
         const mixerId = project.mixers.find(item => numbers.get(item.id) === fxChannel)?.id;
         const wav = await readMcpInbox(file, ".wav", maxResidentWavBytes);
         return importPlaylistWav(wav, {
-          projectId, revision: expectedRevision, start, mixerId, name: file.slice(0, -4).slice(0, 120),
+          projectId, revision: expectedRevision, start, mixerId, laneId, name: file.slice(0, -4).slice(0, 120),
         });
       })] : []),
   ];
@@ -634,8 +642,8 @@ async function handle(request, response) {
     if (url.pathname === "/api/audio-clip" && values.samples) {
       const bytes = await readBody(request, maxResidentWavBytes);
       const input = {
-        projectId: app.snapshot().id, revision: Number(url.searchParams.get("revision")),
-        start: Number(url.searchParams.get("start")), mixerId: url.searchParams.get("mixerId"),
+        projectId: url.searchParams.get("projectId") ?? app.snapshot().id, revision: Number(url.searchParams.get("revision")),
+        start: Number(url.searchParams.get("start")), mixerId: url.searchParams.get("mixerId"), laneId: url.searchParams.get("laneId"),
         name: (url.searchParams.get("name") || "WAV clip").trim().slice(0, 120),
       };
       return json(response, 200, await importPlaylistWav(bytes, input));

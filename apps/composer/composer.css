@@ -159,3 +159,7 @@
 .composer-quick-edit label { display:grid; gap:5px; }
 .composer-quick-edit input { color:inherit; background:#171c1d; border:1px solid #54605d; padding:5px 7px; }
 .composer-quick-edit form>div { display:flex; justify-content:flex-end; gap:6px; margin-top:12px; }
+.playlist-saved-loop { position:absolute; inset-block-end:0; height:3px; background:#dfa966; border-inline:1px solid #ffe0a7; pointer-events:none; }
+.composer-quick-edit select { color:inherit; background:#171c1d; border:1px solid #54605d; padding:5px 7px; }
+.arrangement-lane:focus-visible { outline:1px solid #b3c3c1; outline-offset:-1px; }
+.arrangement-filler .arrangement-lane-name { align-items:flex-start; padding-top:7px; }

@@ -1,3 +1,25 @@
+# A19 Playlist and Channel Rack context actions
+
+[Port 5238](http://127.0.0.1:5238) runs both context-menu batches in a separate
+project folder copied from revision 64. Port 5234 still serves the original
+MCP session and the existing Codex registration.
+
+- Copy a clip from its own menu, then right-click empty space in a Playlist
+  track to paste a linked clip, place an existing pattern, create a one-bar
+  pattern, or import a WAV. The New track grid creates a track in the same edit.
+- Set loop to selection from a ruler or section menu. It saves a range without
+  starting playback. Play song uses the saved range. Disable saved loop clears
+  the enabled flag for the next Play.
+- Duplicate sound with inserts from a rack name. The new instrument gets its
+  own strip, keeps shared buses and returns, and starts without notes. Copy
+  and paste settings between the same built-in module and version.
+
+Linux browser and live stdio MCP checks covered clicked timing and track,
+WAV import, shared Undo, saved-loop playback and rack duplication and settings.
+The eight-bar Break loop took about 15 seconds to prepare under the test
+limits. Playback checks used the native null backend. The desktop listening
+pass remains open.
+
 # A19 live Composer MCP
 
 [Port 5234](http://127.0.0.1:5234) is the isolated MCP demonstration.

@@ -97,6 +97,11 @@ export function mixerChannelNumbers(mixers: Project["mixers"]): Map<string, numb
 
 export type Note = Infer<typeof noteSchema>;
 export type Module = Infer<typeof moduleSchema>;
+export function compatibleInstrumentSettings(target: Module, copied: Module): boolean {
+  return target.kind === "builtin" && copied.kind === target.kind && target.availability === "available"
+    && copied.availability === target.availability && copied.moduleId === target.moduleId
+    && copied.version === target.version && copied.stateVersion === target.stateVersion;
+}
 export type Target = Infer<typeof targetSchema>;
 export type EntityKind = "project" | "source" | "pattern" | "note" | "lane" | "placement" | "mixer" | "instance" | "automation" | "media" | "section" | "connection" | "send";
 export type Entity = { kind: EntityKind; id: string };

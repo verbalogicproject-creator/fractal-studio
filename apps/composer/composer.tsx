@@ -24,7 +24,7 @@ import { QuickEditDialog, type QuickEdit } from "./QuickEdit.tsx";
 import { Playlist } from "./Playlist.tsx";
 import { TimeMarks, useTimeMarks, useWidth, type Placement, type TimeRange } from "./Timeline.tsx";
 import { barAt } from "../../packages/engine/musical-grid.ts";
-import { MAX_FX_CHANNEL, mixerChannelNumbers, type Project, type Module, type Note, type Entity } from "../../packages/project/src/model.ts";
+import { compatibleInstrumentSettings, MAX_FX_CHANNEL, mixerChannelNumbers, type Project, type Module, type Note, type Entity } from "../../packages/project/src/model.ts";
 import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
 
@@ -236,6 +236,7 @@ function Composer({ initial }: { initial: State }) {
   const [menu, setMenu] = useState<Menu | null>(null);
   const [quickEdit, setQuickEdit] = useState<QuickEdit>();
   const parameterClipboard = useRef<CopiedParameter>(undefined);
+  const instrumentClipboard = useRef<{ projectId: string; settings: Module }>(undefined);
   const [focusedMixer, setFocusedMixer] = useState("");
 
   const [sampleMode, setSampleMode] = useState("hit");
@@ -348,14 +349,45 @@ function Composer({ initial }: { initial: State }) {
       setNotice(end === undefined ? "Playing from Playlist position." : "Looping the Playlist range.");
     });
   }
-  async function importAudio(file: File, start: number, mixerId: string) {
-    const query = new URLSearchParams({ name: file.name.replace(/\.wav$/i, ""), start: String(start), mixerId, revision: String(p.revision) });
+  async function importAudio(file: File, start: number, mixerId: string, laneId?: string) {
+    const query = new URLSearchParams({ name: file.name.replace(/\.wav$/i, ""), start: String(start),
+      mixerId, projectId: p.id, revision: String(p.revision) });
+    if (laneId) query.set("laneId", laneId);
     const response = await fetch(`/api/audio-clip?${query}`, { method: "POST", body: file });
     const result = await response.json();
     if (!response.ok) throw new Error(result.message);
     await refresh();
     setPlaylistId(result.placementId);
     setNotice(result.warning || "Playlist WAV ready.");
+  }
+  async function submitPlaylist(edits: Command[], label: string, placementId?: string) {
+    if (stateRef.current.project.id !== p.id) throw new Error("The project changed. Reopen the Playlist menu.");
+    await send(edits, label, p.revision);
+    const placed = stateRef.current.project.placements.find(item => item.id === placementId);
+    if (placed) selectPlacement(placed);
+  }
+  async function duplicateSound(source: Project["sources"][number]) {
+    const strip = p.mixers.find(item => item.id === source.mixerId)!;
+    const inserts = strip.kind === "channel" ? strip.inserts : [];
+    const sends = strip.kind === "channel" ? strip.sends : [];
+    const targets = new Set([source.instrument.id, ...inserts.map(insert => insert.id)]);
+    const newSourceId = uid("source");
+    const names = new Set(p.sources.map(item => item.name));
+    const base = source.name.slice(0, 232);
+    let name = `${base} copy`;
+    for (let i = 2; names.has(name); i++) name = `${base} copy ${i}`;
+    await send([{ type: "source.duplicate_sound", args: {
+      sourceId: source.id, newSourceId, newMixerId: uid("mix"), instrumentId: uid("inst"), name,
+      insertIds: inserts.map(() => uid("insert")), sendIds: sends.map(() => uid("send")),
+      connectionIds: p.connections.filter(connection => targets.has(connection.target.instanceId)).map(() => uid("connection")),
+    } }], `Duplicate ${source.name.slice(0, 180)} sound`, p.revision);
+    setSource(newSourceId);
+    setNote("");
+    publishWorkspace([{ kind: "source", id: newSourceId }], "rack", selectionRange);
+  }
+  function copiedSettings(target: Module) {
+    const copied = instrumentClipboard.current;
+    return copied?.projectId === p.id && compatibleInstrumentSettings(target, copied.settings) ? copied.settings : undefined;
   }
   function selectPlacement(item: Placement, range = selectionRange) {
     setPlaylistId(item.id);
@@ -520,7 +552,7 @@ function Composer({ initial }: { initial: State }) {
   }
   const observe = () => {};
   return <div className="app studio-app composer-app">
-    <header className="topbar"><div className="brand"><span className="brand-mark">F</span><div><span className="wordmark">FRACTAL</span><span className="subtitle">NATIVE COMPOSITION PREVIEW</span></div></div><div className="project-heading"><strong>{p.name}</strong><small>{state.saved ? "Saved" : "In memory"} · revision {p.revision}</small></div><div className="transport"><button disabled={busy} onClick={() => invoke(async () => { await api("transport", { action: "play" }); await refresh(); setNotice("Playing native project audio. Structural edits pause; module parameter commits deliver live."); })}>▶ Play song</button><button disabled={busy || !state.native.playing} onClick={() => invoke(async () => { await api("transport", { action: "stop" }); await refresh(); })}>■ Stop</button><output>{(state.native.frame / 48000).toFixed(1)} s</output><span>{p.tempo[0].bpm} BPM</span></div></header>
+    <header className="topbar"><div className="brand"><span className="brand-mark">F</span><div><span className="wordmark">FRACTAL</span><span className="subtitle">NATIVE COMPOSITION PREVIEW</span></div></div><div className="project-heading"><strong>{p.name}</strong><small>{state.saved ? "Saved" : "In memory"} · revision {p.revision}</small></div><div className="transport"><button disabled={busy} onClick={() => invoke(async () => { await api("transport", { action: "play" }); await refresh(); setNotice(p.loop.enabled ? "Playing the saved Playlist loop." : "Playing native project audio. Structural edits pause; module parameter commits deliver live."); })}>▶ Play song</button><button disabled={busy || !state.native.playing} onClick={() => invoke(async () => { await api("transport", { action: "stop" }); await refresh(); })}>■ Stop</button><output>{(state.native.frame / 48000).toFixed(1)} s</output><span>{p.tempo[0].bpm} BPM</span></div></header>
     <nav className="workspace-toolbar" aria-label="Workspace editors">
       {EDITORS.map(item => <button key={item.id} onClick={() => desktop.open(item.id)}>{item.name}</button>)}
       <span className="toolbar-spacer"/>
@@ -579,8 +611,8 @@ function Composer({ initial }: { initial: State }) {
           }} select={selectPlacement} open={openPlacement} busy={busy}
           setQuickEdit={setQuickEdit} playback={playPlaylist} exportRange={range => invoke(() => exportWav(range))}
           showMixer={showMixer} routeAudio={routeAudio}
-          stretchAvailable={state.stretch} importAudio={state.samples ? (file, start, mixerId) => invoke(() => importAudio(file, start, mixerId)) : undefined}
-          submit={(edits, label) => invoke(() => send(edits, label))} menu={menuHandlers} playTick={playTick ?? 0} playing={playTick !== undefined}/>
+          stretchAvailable={state.stretch} importAudio={state.samples ? (file, start, mixerId, laneId) => invoke(() => importAudio(file, start, mixerId, laneId)) : undefined}
+          submit={(edits, label, placementId) => invoke(() => submitPlaylist(edits, label, placementId))} menu={menuHandlers} playTick={playTick ?? 0} playing={playTick !== undefined}/>
       </DesktopWindow>
       <DesktopWindow id="rack" onInteraction={observe} subtitle="Edits play through the native engine"><div className="composer-panel"><h2>{pattern?.name}</h2>
         <div className="composer-actions">
@@ -609,6 +641,18 @@ function Composer({ initial }: { initial: State }) {
         { label: "Open piano roll", run: () => openNotes(s.id) },
         { label: "Open assigned FX strip", run: () => showMixer(s.mixerId) },
         { label: "Route to FX…", disabled: busy, run: () => askFx(`Route ${s.name}`, s.mixerId, channel => invoke(() => routeInstrument(s, channel))) },
+        { label: "Duplicate sound with inserts", disabled: busy || p.mixers.length > MAX_FX_CHANNEL,
+          run: () => invoke(() => duplicateSound(s)) },
+        { label: "Copy instrument settings", disabled: s.instrument.kind !== "builtin" || s.instrument.availability !== "available",
+          run: () => {
+            instrumentClipboard.current = { projectId: p.id, settings: s.instrument };
+            setNotice("Instrument settings copied.");
+          } },
+        { label: "Paste instrument settings", disabled: busy || !copiedSettings(s.instrument), run: () => {
+          const settings = copiedSettings(s.instrument);
+          if (settings) invoke(() => send([{ type: "source.settings.apply", args: { sourceId: s.id, settings } }],
+            "Paste instrument settings", p.revision));
+        } },
       ])} onClick={() => { setSource(s.id); setNote(""); setEditor(s.instrument.id); publishWorkspace([{ kind: "source", id: s.id }], "rack", selectionRange); }}>{s.name}</button><div className="step-grid">{Array.from({ length: 16 }, (_, step) => <button key={step} disabled={busy} className={`step ${pattern?.notes.some(n => n.sourceId === s.id && n.start === step * 240) ? "on" : ""}`} aria-label={`${s.name} step ${step + 1}`} onClick={() => toggleStep(s.id, step)}>{step + 1}</button>)}</div></div>)}<p className="browser-note">Notes are real application data. Pattern repeats share their notes until Make unique.</p></div></DesktopWindow>
       <DesktopWindow id="piano" onInteraction={observe} subtitle={pattern?.name}><div className="composer-piano">
         <div className="timeline-tools"><select aria-label="Piano roll source" value={source?.id} onChange={e => { setSource(e.target.value); setNote(""); }}>{p.sources.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>

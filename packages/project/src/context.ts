@@ -1,6 +1,6 @@
 import { Application } from "./application.ts";
 import { commands, discoverCommands, type CommandName } from "./commands.ts";
-import { entities, type Entity, type Project } from "./model.ts";
+import { MAX_FX_CHANNEL, entities, type Entity, type Project } from "./model.ts";
 import { canonical, data, fail, id, num, str, type Json } from "./schema.ts";
 
 export type SourceReference = { repository: string; revision: string; path: string; symbol: string; role: "ui" | "handler" | "dsp" | "test" | "docs" };
@@ -31,8 +31,7 @@ export function targetActions(app: Application, target: Entity, expectedRevision
     if (scopeMatches && action.name === "automation.make_unique" && p.placements.find(c => c.id === target.id)?.kind !== "automation") reason = "requires an automation placement";
     if (scopeMatches && action.name === "mixer.route" && p.mixers.find(m => m.id === target.id)?.kind === "master") reason = "master cannot route onward";
     if (scopeMatches && action.name === "source.duplicate_sound") {
-      const source = p.sources.find(s => s.id === target.id)!;
-      if (p.mixers.find(m => m.id === source.mixerId)?.kind !== "channel") reason = "requires a channel mixer";
+      if (p.mixers.length > MAX_FX_CHANNEL) reason = "requires a free FX strip";
     }
     return { ...action, available: !reason, reason, target, revision: p.revision };
   });

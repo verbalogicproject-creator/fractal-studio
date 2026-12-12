@@ -69,8 +69,8 @@ function ClipPreview({ project, clip, peaks }: { project: Project; clip: Placeme
 export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing, importAudio, stretchAvailable, setQuickEdit, playback, exportRange, showMixer, routeAudio }: {
   project: Project; chosenId?: string; range?: TimeRange; busy: boolean;
   onRange: (range?: TimeRange) => void; select: (clip: Placement, range?: TimeRange) => void; open: (clip: Placement) => void;
-  submit: (commands: Command[], label: string) => void; menu: Menu; playTick: number; playing: boolean;
-  importAudio?: (file: File, start: number, mixerId: string) => void;
+  submit: (commands: Command[], label: string, placementId?: string) => void; menu: Menu; playTick: number; playing: boolean;
+  importAudio?: (file: File, start: number, mixerId: string, laneId?: string) => void;
   stretchAvailable?: boolean;
   setQuickEdit: (edit: QuickEdit) => void;
   playback: (tick: number, end?: number) => void;
@@ -81,6 +81,8 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
   const [zoom, setZoom] = useState(1), [snap, setSnap] = useState(1), [draft, setDraft] = useState<Placement>();
   const [importMixer, setImportMixer] = useState("");
   const file = useRef<HTMLInputElement>(null);
+  const pendingImport = useRef<(file: File) => void>(undefined);
+  const clipboard = useRef<{ projectId: string; clip: Placement; name: string }>(undefined);
   const [waveforms, setWaveforms] = useState<Record<string, Peaks>>({});
   const media = useMemo(() => new Map(project.media.map(item => [item.id, item])), [project.media]);
   const waveformKey = [...new Set(project.placements.filter(clip => clip.kind === "audio").map(clip => media.get(clip.contentId)?.sha256))]
@@ -154,6 +156,14 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
       { label: `Export ${exportLabel}`, disabled: busy, run: () => { choose(); exportRange(target); } },
     ];
   }
+  function saveLoop(target: TimeRange) {
+    submit([{ type: "loop.set", args: { ...target, enabled: true } }], "Set loop to selection");
+  }
+  function loopAction(target: TimeRange): Action {
+    const tooShort = frameAtTick(tempo, target.end) - frameAtTick(tempo, target.start) < 256;
+    return { label: "Set loop to selection", disabled: busy || tooShort ||
+      (loop.enabled && loop.start === target.start && loop.end === target.end), run: () => saveLoop(target) };
+  }
   function rulerMenu(tick: number) {
     const { start, end } = barAt(meter, tick);
     const bar = { start, end: Math.min(end, project.end) };
@@ -161,6 +171,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
     return menu("Playlist ruler", [
       { label: "Play from here", disabled: busy, run: () => playback(tick) },
       { label: "Select bar here", run: () => onRange(bar) },
+      loopAction(target),
       ...rangeActions(target, range ? "selected bars" : "bar here", () => onRange(target)),
     ]);
   }
@@ -170,6 +181,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
       sections.map(item => item.id === section.id ? { ...item, ...change } : item).sort((a, b) => a.start - b.start), label);
     return menu(section.name, [
       { label: "Select section", run: () => onRange(target) },
+      loopAction(target),
       ...rangeActions(target, "section", () => onRange(target)),
       { label: "Rename section…", disabled: busy, run: () => setQuickEdit({
         kind: "text", title: "Rename section", label: "Section name", value: section.name, maxLength: 64,
@@ -193,7 +205,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
     if (clip.kind === "pattern") return project.patterns.find(item => item.id === clip.contentId)!.name;
     if (clip.kind === "automation") return project.automation.find(item => item.id === clip.contentId)!.name;
     const source = media.get(clip.contentId);
-    return project.lanes.find(lane => lane.id === clip.laneId)?.name || source?.provenance || "WAV";
+    return source?.provenance || project.lanes.find(lane => lane.id === clip.laneId)?.name || "WAV";
   }
   function modify(gesture: Drag, clientX: number) {
     const { clip, mode } = gesture;
@@ -256,15 +268,76 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
     } }], "Make pattern unique");
   }
 
+  function chooseImport(start: number, laneId?: string) {
+    if (!importAudio) return;
+    pendingImport.current = wav => importAudio(wav, start, importTarget, laneId);
+    file.current?.click();
+  }
+  function placeClip(clip: Omit<Placement, "laneId"> & Partial<Pick<Extract<Placement, { audio: unknown }>, "audio">>, laneId: string | undefined, name: string,
+    label: string, edits: Command[] = []) {
+    const destination = laneId ?? uid("lane");
+    const lane: Command[] = laneId ? [] : [{ type: "lane.add", args: { id: destination, name } }];
+    submit([...lane, ...edits, { type: "placement.add", args: { ...clip, laneId: destination } }], label, clip.id);
+  }
+  function emptyMenu(start: number, lane?: Project["lanes"][number]) {
+    const canPlace = !busy && start < project.end;
+    const saved = clipboard.current;
+    const clip = saved?.clip;
+    const routed = clip && "audio" in clip ? clip.audio.mixerId : undefined;
+    const content = clip?.kind === "pattern" ? project.patterns : clip?.kind === "automation" ? project.automation : project.media;
+    const canPaste = saved?.projectId === project.id && clip && canPlace && clip.duration <= project.end - start && content.some(item => item.id === clip.contentId)
+      && (!routed || numbers.has(routed));
+    const choices = project.patterns.filter(pattern => pattern.length <= project.end - start);
+    return menu(lane?.name ?? "New track", [
+      { label: "Paste here", disabled: !canPaste, run: () => {
+        if (canPaste && saved) placeClip({ ...clip, id: uid("clip"), start }, lane?.id, saved.name, "Paste linked clip");
+      } },
+      { label: "Place existing pattern…", disabled: !canPlace || !choices.length, run: () => setQuickEdit({
+        kind: "choice", title: "Place existing pattern", label: "Pattern",
+        choices: choices.map(pattern => ({ value: pattern.id, label: pattern.name })),
+        apply: id => {
+          const pattern = choices.find(item => item.id === id);
+          if (pattern) placeClip({ id: uid("clip"), kind: "pattern", contentId: id, start, duration: pattern.length, offset: 0 },
+            lane?.id, pattern.name, "Place linked pattern");
+        },
+      }) },
+      { label: "New pattern here", disabled: !canPlace, run: () => setQuickEdit({
+        kind: "text", title: "New pattern", label: "Pattern name", value: "Pattern", maxLength: 64,
+        apply: name => {
+          const bar = barAt(meter, start), length = Math.min(bar.end - bar.start, project.end - start);
+          const id = uid("pattern");
+          placeClip({ id: uid("clip"), kind: "pattern", contentId: id, start, duration: length, offset: 0 },
+            lane?.id, name, "Create and place pattern", [{ type: "pattern.add", args: { id, name, length, notes: [] } }]);
+        },
+      }) },
+      ...(importAudio ? [{ label: "Import WAV here", disabled: !canPlace, run: () => chooseImport(start, lane?.id) }] : []),
+    ]);
+  }
+  function gridMenu(lane?: Project["lanes"][number]) {
+    return {
+      onContextMenu(event: React.MouseEvent<HTMLDivElement>) {
+        const tick = tickAt(event.clientX, event.currentTarget.getBoundingClientRect());
+        emptyMenu(snap ? snapTick(meter, tick, snap) : tick, lane).onContextMenu?.(event);
+      },
+      onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+        if (event.target !== event.currentTarget) return;
+        const tick = range?.start ?? 0;
+        emptyMenu(snap ? snapTick(meter, tick, snap) : tick, lane).onKeyDown?.(event);
+      },
+    };
+  }
+
   return <div className="arrangement">
     <div className="timeline-tools">
       {importAudio && <>
-        <button disabled={busy} onClick={() => file.current?.click()}>Import WAV clip</button>
+        <button disabled={busy} onClick={() => chooseImport(range?.start ?? selected?.start ?? 0)}>Import WAV clip</button>
         <label>Import to FX <select aria-label="Import WAV to FX" value={importTarget} disabled={busy}
           onChange={event => setImportMixer(event.target.value)}>{fxOptions}</select></label>
         <input ref={file} type="file" accept=".wav,audio/wav" hidden aria-label="Playlist WAV file" onChange={event => {
           const wav = event.currentTarget.files?.[0]; event.currentTarget.value = "";
-          if (wav) importAudio(wav, range?.start ?? selected?.start ?? 0, importTarget);
+          const apply = pendingImport.current;
+          pendingImport.current = undefined;
+          if (wav) apply?.(wav);
         }}/>
       </>}
       {selected && "audio" in selected && <label>Clip FX <select aria-label="Clip FX channel" value={selected.audio.mixerId} disabled={busy}
@@ -292,6 +365,8 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
       <button disabled={busy || !selected || selected.start + selected.duration * 2 > project.end} onClick={() => selected && repeat(selected)}>Repeat linked</button>
       <button disabled={busy || !canExtend} onClick={() => updateTimeline(nextEnd, sections, "Extend arrangement")}>Add 8 bars</button>
       <span className="timeline-range-label">{range ? `Bars ${barAt(project.meter, range.start).number}–${barAt(project.meter, range.end - 1).number}` : "Drag ruler to select bars"}</span>
+      {loop.enabled && <button disabled={busy} onClick={() =>
+        submit([{ type: "loop.set", args: { ...loop, enabled: false } }], "Disable saved loop")}>Disable saved loop</button>}
       {range && <>
         <button onClick={() => onRange()}>Clear range</button>
         <form className="section-form" onSubmit={event => { event.preventDefault(); addSection(); }}>
@@ -336,6 +411,8 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
               selectBars(event.shiftKey ? here : tick, tick);
             }}>
             <TimeMarks marks={marks} start={0} end={project.end} labels/>
+            {loop.enabled && <div className="playlist-saved-loop" title="Saved playback loop"
+              style={{ left: position(loop.start), width: position(loop.end - loop.start) }}/>}
             {range && <div className="timeline-selection" style={{ left: position(range.start), width: position(range.end - range.start) }}/>}
           </div>
         </div>
@@ -352,7 +429,8 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
         </div>}
         {lanePlacements.map(lane => <div className="arrangement-row" key={lane.id}>
           <div className="arrangement-lane-name" title={lane.name}>{lane.name}</div>
-          <div className="arrangement-lane" style={{ minHeight: lane.rows * 64 }}>
+          <div className="arrangement-lane" tabIndex={0} aria-label={`${lane.name} track grid`} {...gridMenu(lane)}
+            style={{ minHeight: lane.rows * 64 }}>
             <TimeMarks marks={marks} start={0} end={project.end}/>
             {range && <div className="timeline-selection" style={{ left: position(range.start), width: position(range.end - range.start) }}/>}
             {lane.clips.map(({ clip, row }) => {
@@ -363,6 +441,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
               const mixerId = "audio" in clip ? clip.audio.mixerId : undefined;
               const handlersAt = (split: number) => menu(name, [
                   { label: "Select clip range", run: choose },
+                  { label: "Copy clip", run: () => { clipboard.current = { projectId: project.id, clip, name }; } },
                   ...rangeActions(target, "clip", choose, "clip range"),
                   ...(mixerId ? [
                     { label: "Open FX strip", run: () => showMixer(mixerId) },
@@ -429,14 +508,14 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
             {playing && <div className="timeline-playhead" style={{ left: position(playTick) }}/>}
           </div>
         </div>)}
-        {lanePlacements.length ? <div className="arrangement-row arrangement-filler" aria-hidden="true">
-          <div className="arrangement-lane-name"/>
-          <div className="arrangement-lane">
+        <div className="arrangement-row arrangement-filler">
+          <div className="arrangement-lane-name">New track</div>
+          <div className="arrangement-lane" tabIndex={0} aria-label="New track grid" {...gridMenu()}>
             <TimeMarks marks={marks} start={0} end={project.end}/>
             {range && <div className="timeline-selection" style={{ left: position(range.start), width: position(range.end - range.start) }}/>}
             {playing && <div className="timeline-playhead" style={{ left: position(playTick) }}/>}
           </div>
-        </div> : <div className="arrangement-empty">Create automation from a module control.</div>}
+        </div>
       </div>
     </div>
   </div>;

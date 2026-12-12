@@ -1,5 +1,5 @@
 import { array, bool, choice, fail, id, jsonData, num, object, str, tick, duration, union, type Schema, type Infer } from "./schema.ts";
-import { audioFadeSchema, audioStretchPercent, clipSourceLength, clipStretch, automationPointSchema, automationSchema, moduleSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
+import { compatibleInstrumentSettings, audioFadeSchema, audioStretchPercent, clipSourceLength, clipStretch, automationPointSchema, automationSchema, moduleSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
 
 function find<T extends { id: string }>(items: T[], key: string): T {
   return items.find(x => x.id === key) ?? fail("MISSING", `entity not found: ${key}`);
@@ -25,6 +25,10 @@ const mixer = union(
   object({ ...mixerFields, fxChannel: num(1, MAX_FX_CHANNEL, true) }),
   object(mixerFields),
 );
+const duplicateSound = {
+  sourceId: id, newSourceId: id, newMixerId: id, instrumentId: id,
+  insertIds: array(id, 64), sendIds: array(id, 64), connectionIds: array(id),
+};
 const numberedRoute = { fxChannel: num(0, MAX_FX_CHANNEL, true), newMixerId: id };
 function numberedMixer(project: Project, number: number, newMixerId: string): string {
   const numbers = mixerChannelNumbers(project.mixers);
@@ -42,20 +46,29 @@ export const commands = {
   "source.fx": define("Route an instrument by FX number, creating the strip if unused", object({ sourceId: id, ...numberedRoute }), "source", "sourceId", (p, a) => {
     find(p.sources, a.sourceId).mixerId = numberedMixer(p, a.fxChannel, a.newMixerId);
   }),
-  "source.duplicate_sound": define("Duplicate source and its channel/insert state, retaining shared returns; do not duplicate notes", object({
-    sourceId: id, newSourceId: id, newMixerId: id, instrumentId: id, insertIds: array(id, 64), sendIds: array(id, 64), connectionIds: array(id),
-  }), "source", "sourceId", (p, a) => {
-    const source = find(p.sources, a.sourceId), channel = find(p.mixers, source.mixerId);
-    if (channel.kind !== "channel") fail("UNAVAILABLE", "explicit sound duplication requires a channel mixer");
+  "source.settings.apply": define("Paste captured settings into a compatible built-in instrument", object({ sourceId: id, settings: moduleSchema }), "source", "sourceId", (p, a) => {
+    const target = find(p.sources, a.sourceId).instrument;
+    if (!compatibleInstrumentSettings(target, a.settings)) fail("UNAVAILABLE", "Instrument settings require the same module and version");
+    target.state = a.settings.state;
+  }),
+  "source.duplicate_sound": define("Duplicate the sound and channel inserts, retaining shared buses and returns; omit notes",
+    union(object({ ...duplicateSound, name: str("^.+$") }), object(duplicateSound)), "source", "sourceId", (p, a) => {
+    const source = find(p.sources, a.sourceId);
+    const original = find(p.mixers, source.mixerId);
+    if (p.mixers.length > MAX_FX_CHANNEL) fail("LIMIT", "No free FX strip");
+    const name = "name" in a ? a.name : source.name;
+    const channel = original.kind === "channel" ? original : {
+      name, kind: "channel" as const, outputId: original.id, gain: 1, pan: 0, mute: false, solo: false, inserts: [], sends: [],
+    };
     if (a.insertIds.length !== channel.inserts.length || a.sendIds.length !== channel.sends.length) fail("INVALID", "provide one ID per cloned insert/send");
     const mapping = new Map([[source.instrument.id, a.instrumentId], ...channel.inserts.map((fx, i) => [fx.id, a.insertIds[i]] as [string, string])]);
     // Copy incoming/internal cables needed by this sound. Do not create new
     // outgoing modulation of unrelated instances. Shared returns stay shared.
     const connections = p.connections.filter(c => mapping.has(c.target.instanceId));
     if (connections.length !== a.connectionIds.length) fail("INVALID", "provide one ID per cloned parameter cable");
-    add(p.sources, { ...source, id: a.newSourceId, mixerId: a.newMixerId, instrument: { ...source.instrument, id: a.instrumentId } });
+    add(p.sources, { ...source, name, id: a.newSourceId, mixerId: a.newMixerId, instrument: { ...source.instrument, id: a.instrumentId } });
     const { fxChannel: _previousNumber, ...channelState } = channel as typeof channel & { fxChannel?: number };
-    add(p.mixers, { ...channelState, id: a.newMixerId, inserts: channel.inserts.map((fx, i) => ({ ...fx, id: a.insertIds[i] })), sends: channel.sends.map((s, i) => ({ ...s, id: a.sendIds[i] })) });
+    add(p.mixers, { ...channelState, name: "name" in a ? a.name : channelState.name, id: a.newMixerId, inserts: channel.inserts.map((fx, i) => ({ ...fx, id: a.insertIds[i] })), sends: channel.sends.map((s, i) => ({ ...s, id: a.sendIds[i] })) });
     for (const [i, c] of connections.entries()) add(p.connections, { ...c, id: a.connectionIds[i], source: { ...c.source, instanceId: mapping.get(c.source.instanceId) ?? c.source.instanceId }, target: { ...c.target, instanceId: mapping.get(c.target.instanceId) ?? c.target.instanceId } });
   }),
   "mixer.add": define("Add explicit mixer channel/group/return", mixer, "project", null, (p, a) => {
@@ -197,6 +210,8 @@ export const commands = {
     const content = find(p.automation, clip.contentId);
     add(p.automation, { ...content, id: a.automationId }); clip.contentId = a.automationId;
   }),
+  "loop.set": define("Save or disable the song's playback loop", object({ enabled: bool, start: tick, end: duration }),
+    "project", null, (p, a) => { p.loop = a; }),
   "timeline.set": define("Set tempo/meter maps, sections, loop and song end", object({
     tempo: array(object({ tick, bpm: num(1, 1000) }), 1024),
     meter: array(object({ tick, numerator: num(1, 32, true), denominator: num(1, 32, true) }), 1024),

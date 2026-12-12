@@ -23,6 +23,13 @@ credential, so start a fresh client session after reconnecting.
   reply includes its path and the native renderer's peak and frame count.
 - Save, create, reopen or collect projects. Import a Playlist WAV and open a
   collected bundle from the active preview's `media-inbox` folder.
+  Supply `laneId` with `fractal.live.media.import` to place a WAV on an existing track.
+
+Use `fractal.execute` with `loop.set` to save a loop, `pattern.add` and
+`placement.add` to create and place a pattern as one edit, or
+`source.duplicate_sound` and `source.settings.apply` for rack actions.
+A transport Play without an explicit tick starts at the saved loop when enabled.
+An explicit tick plays from that position. Both use the same native renderer.
 
 The first joined test extended Break, created an FM part on FX 12, added
 filter automation and exported the selection. The agent's edit appeared in
