@@ -1,3 +1,10 @@
+# Consolidated roadmap milestone 1 — Assets Browser and Mixer menus
+
+[Port 5244](http://127.0.0.1:5244) runs both changes against a separate copy
+of the earlier composition session. The registered Codex session still points
+to its original preview. See the [browser and Mixer guide](docs/assets-browser.md)
+and the [remaining roadmap](../shared-context-and-memory/plans/consolidated-roadmap.md).
+
 # A19 Piano Roll and Automation context actions
 
 [Port 5240](http://127.0.0.1:5240) runs all three batches against a separate copy
