@@ -7,6 +7,7 @@ const names: Record<string, string> = {
   "studio.synth.proeq": "Pro EQ",
   "studio.synth.delay": "Delay",
   "studio.synth.profilter": "Pro Filter",
+  "studio.synth.space3d": "Space 3D",
 };
 export const moduleName = (id: string) => names[id] ?? id.split(".").at(-1);
 
@@ -46,9 +47,11 @@ export function MixerPanel({ project, definitions, busy, submit, edit }: {
   function addInsert(id: string) {
     const definition = effects.find(item => item.id === id);
     if (!definition) return;
+    const state = initialState(definition);
+    if (mixer.kind === "return" && definition.id === "studio.synth.space3d") state.params.wet = 1;
     submit([{ type: "insert.add", args: { mixerId: mixer.id, index: mixer.inserts.length,
       instance: { id: `fx-${crypto.randomUUID()}`, kind: "builtin", moduleId: id,
-        version: definition.release, stateVersion: definition.stateVersion, state: initialState(definition), availability: "available" },
+        version: definition.release, stateVersion: definition.stateVersion, state, availability: "available" },
     } }], `Add ${moduleName(id)}`);
   }
   function moveInsert(index: number, direction: number) {

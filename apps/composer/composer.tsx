@@ -18,6 +18,7 @@ import { AutomationEditor } from "./AutomationEditor.tsx";
 import { MixerPanel, moduleName } from "./Mixer.tsx";
 import { Face as DelayFace } from "../../../instruments-plugins/delay/editor/index.tsx";
 import { Face as ProFilterFace } from "../../../instruments-plugins/pro-filter/editor/index.tsx";
+import { Face as Space3dFace } from "../../../instruments-plugins/space3d/editor/index.tsx";
 import { Playlist } from "./Playlist.tsx";
 import { TimeMarks, useTimeMarks, useWidth, type Placement, type TimeRange } from "./Timeline.tsx";
 import { barAt } from "../../packages/engine/musical-grid.ts";
@@ -153,7 +154,7 @@ function ModuleEditor({ instance, definition, state, refresh, send, problem, ope
   useEffect(() => adapter.refresh(), [state.current.project.revision]);
   const faces = {
     "studio.synth.kick": KickFace, "studio.synth.psybass": PsyBassFace, "studio.synth.proeq": ProEqFace,
-    "studio.synth.delay": DelayFace, "studio.synth.profilter": ProFilterFace,
+    "studio.synth.delay": DelayFace, "studio.synth.profilter": ProFilterFace, "studio.synth.space3d": Space3dFace,
   };
   const Face = faces[definition.id as keyof typeof faces];
   if (!Face) return <p>Module editor unavailable.</p>;

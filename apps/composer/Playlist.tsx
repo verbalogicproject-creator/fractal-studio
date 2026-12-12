@@ -131,7 +131,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
 
   const { tempo, meter, sections, loop } = project;
   const nextEnd = Array.from({ length: 8 }).reduce<number>(tick => barAt(meter, tick).end, project.end);
-  const canExtend = frameAtTick(tempo, nextEnd) <= 48000 * (30 * 60 - 6);
+  const canExtend = frameAtTick(tempo, nextEnd) <= 48000 * (30 * 60 - 10);
   function updateTimeline(end: number, nextSections: Project["sections"], label: string) {
     submit([{ type: "timeline.set", args: { tempo, meter, sections: nextSections, loop, end } }], label);
   }

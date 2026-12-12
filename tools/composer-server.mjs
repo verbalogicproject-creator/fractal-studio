@@ -21,12 +21,12 @@ import { maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
 import { encode, decode, loadProject, saveProject } from "../packages/project/src/persistence.ts";
 import { createModuleAuthority, initialState, toNormalized } from "../../module-sdk/src/index.ts";
 
-const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false }, space3d: { type: "boolean", default: false } } });
 if (!values.binary || !values.assets || !values.data) throw new Error("Supply --binary --assets --data; optional --port --backend");
 const port = Number(values.port); if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid port");
 const origin = `http://127.0.0.1:${port}`, data = resolve(values.data), assets = resolve(values.assets);
 await mkdir(data, { recursive: true });
-const definitions = await Promise.all(["kick", "psybass", "pro-eq", ...(values.samples ? ["sample-synth"] : []), ...(values["mix-effects"] ? ["delay", "pro-filter"] : [])].map(async folder => JSON.parse(await readFile(new URL(`../../instruments-plugins/${folder}/definition.json`, import.meta.url), "utf8"))));
+const definitions = await Promise.all(["kick", "psybass", "pro-eq", ...(values.samples ? ["sample-synth"] : []), ...(values["mix-effects"] ? ["delay", "pro-filter"] : []), ...(values.space3d ? ["space3d"] : [])].map(async folder => JSON.parse(await readFile(new URL(`../../instruments-plugins/${folder}/definition.json`, import.meta.url), "utf8"))));
 let { app, catalogue } = await createStarter(definitions);
 let diskRevisions = new Map(), warning = "", preparedRevision = -1, native = null, nativeStatus = { playing: false, frame: 0, callbacks: 0 }, planFrames = 0, outputLatency = 0;
 try {
@@ -109,7 +109,9 @@ async function withPreparedProject(project, work) {
       await writeFile(path, encodeNativeResident(sample), { flag: "wx" });
       paths.set(hash, path);
     }
-    const tail = prepared.project.mixers.some(m => m.inserts.some(fx => fx.moduleId === "studio.synth.delay")) ? 6 : 1;
+    const inserts = prepared.project.mixers.flatMap(mixer => mixer.inserts);
+    const tail = inserts.some(fx => fx.moduleId === "studio.synth.space3d") ? 10
+      : inserts.some(fx => fx.moduleId === "studio.synth.delay") ? 6 : 1;
     return await work(compileProject(prepared.project, catalogue, tail, paths), folder, prepared.maxClickFrames);
   } finally { await rm(folder, { recursive: true, force: true }); }
 }

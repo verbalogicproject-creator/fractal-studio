@@ -1,10 +1,18 @@
-# A19 Playlist audio trial
+# A19 Space 3D and longer-arrangement trial
+
+[Port 5214](http://127.0.0.1:5214) runs a 16-bar Intro, Main and Break demo.
+The [Space 3D return guide](docs/a19-space-return.md) covers the shared send
+and tests. The 5210 audio-clip trial remains separately available. Next
+in the longer-arrangement milestone are bounded disk streaming and
+pitch-preserving stretch.
+
+## A19 Playlist audio trial
 
 [Port 5210](http://127.0.0.1:5210) is a separate trial with waveform clips routed
 through FX 63 and Delay. The [trial guide](docs/a19-playlist-audio.md) describes
 import, route, trim, split, fades, and the scoped verification. Current limits include
 resident WAV input at its original speed. Continue with bounded
-streaming, pitch-preserving stretch and the Space 3D return.
+streaming and pitch-preserving stretch.
 
 ## A19 mixer trial
 

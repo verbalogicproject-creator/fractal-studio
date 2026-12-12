@@ -36,6 +36,11 @@
 #include "FractalProFilterDSP.h"
 #endif
 
+#ifdef FRACTAL_SPACE3D
+#undef FAUSTCLASS
+#include "FractalSpace3dDSP.h"
+#endif
+
 namespace fractal::project {
 namespace {
 constexpr int quantum=16, voices=16;
@@ -138,6 +143,9 @@ bool effect(const std::string& id) {
   return id=="studio.synth.proeq"
 #ifdef FRACTAL_MIX_EFFECTS
       ||id=="studio.synth.delay"||id=="studio.synth.profilter"
+#endif
+#ifdef FRACTAL_SPACE3D
+      ||id=="studio.synth.space3d"
 #endif
       ;
 }
@@ -248,6 +256,11 @@ struct Graph::Impl {
 #else
     require(p.audio.empty(),"Native Playlist audio support is unavailable");
 #endif
+#ifdef FRACTAL_SPACE3D
+    static_assert(sizeof(FractalSpace3dDSP)<=5898240,"Space 3D exceeds its pinned instance budget");
+    require(std::count_if(p.instances.begin(),p.instances.end(),[](const auto& item){return item.module=="studio.synth.space3d";})<=8,
+      "Space 3D exceeds the 45 MiB graph resource budget");
+#endif
     for(const auto& instance:p.instances) {
       require(instance.id.size()>0&&instance.id.size()<=96&&std::find(identities.begin(),identities.end(),instance.id)==identities.end(),"Duplicate/invalid native instance identity");identities.push_back(instance.id);
       require(instance.mixer>=0&&instance.mixer<int(mixers.size()),"Missing instance mixer");
@@ -278,6 +291,9 @@ struct Graph::Impl {
 #ifdef FRACTAL_MIX_EFFECTS
         else if(instance.module=="studio.synth.delay")voice->processor=std::make_unique<FractalDelayDSP>();
         else if(instance.module=="studio.synth.profilter")voice->processor=std::make_unique<FractalProFilterDSP>();
+#endif
+#ifdef FRACTAL_SPACE3D
+        else if(instance.module=="studio.synth.space3d")voice->processor=std::make_unique<FractalSpace3dDSP>();
 #endif
         else voice->processor=std::make_unique<EqDSP>();
         voice->processor->init(48000);voice->processor->buildUserInterface(&voice->ui);

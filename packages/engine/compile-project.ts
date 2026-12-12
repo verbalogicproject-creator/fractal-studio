@@ -16,7 +16,7 @@ export interface PreparedPlan {
   audio?: { path: string; mixer: number; start: number; end: number; offset: number; fades?: [number, number, number, number] }[];
   revision: number;
 }
-const audioEffects = new Set(["studio.synth.proeq", "studio.synth.delay", "studio.synth.profilter"]);
+const audioEffects = new Set(["studio.synth.proeq", "studio.synth.delay", "studio.synth.profilter", "studio.synth.space3d"]);
 const effectLatency = (module: string) => module === "studio.synth.profilter" ? 7 : 0;
 const supported = new Set(["studio.synth.kick", "studio.synth.psybass", "studio.synth.proeq", "studio.synth.samplesynth"]);
 function require(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
@@ -46,6 +46,8 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
         sourceFrame(fades.out.offset), sourceFrame(fades.out.offset + fades.out.duration)] } : {}) });
   }
   require(audio.length <= 4096, "Native audio placement bound exceeded");
+  require(ordered.flatMap(mixer => mixer.inserts).filter(effect => effect.moduleId === "studio.synth.space3d").length <= 8,
+    "Space 3D exceeds the 45 MiB graph resource budget");
   const all = [...p.sources.map(s => ({ module: s.instrument, mixer: s.mixerId })), ...ordered.flatMap(m => m.inserts.map(module => ({ module, mixer: m.id })))];
   const instanceIndices = new Map(all.map((item, i) => [item.module.id, i]));
   const definitions = new Map<string, ModuleDefinition>();
@@ -77,12 +79,12 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
       const controls = { ...Object.fromEntries(Object.entries(base).filter(([id]) => curveUsesControl(id))), ...curveControls(curves) };
       for (const [parameter, value] of Object.entries(controls)) events.push({ frame: 0, instance, voice: -1, parameter, value });
     } else {
-      for (const [parameter, value] of Object.entries(base)) if (m.moduleId !== "studio.synth.delay" || parameter !== "bpm") events.push({ frame: 0, instance, voice: -1, parameter, value });
+      for (const [parameter, value] of Object.entries(base)) if (!(inputOffsets.has(instance) && parameter === "bpm")) events.push({ frame: 0, instance, voice: -1, parameter, value });
     }
     if (result.definition.parameters.some(param => param.id === "bpm")) for (const tempo of p.tempo) if (tempo.tick < p.end) {
       const spec = result.definition.parameters.find(param => param.id === "bpm")!;
       require(tempo.bpm >= spec.min && tempo.bpm <= spec.max, "Tempo outside module capability");
-      events.push({ frame: frameAt(tempo.tick) + (m.moduleId === "studio.synth.delay" ? (inputOffsets.get(instance) ?? 0) : 0), instance, voice: -1, parameter: "bpm", value: tempo.bpm });
+      events.push({ frame: frameAt(tempo.tick) + (inputOffsets.get(instance) ?? 0), instance, voice: -1, parameter: "bpm", value: tempo.bpm });
     }
   });
   const timeline: Timeline = { swing: 0, swingSubdivision: "16n", loop: { enabled: false, start: 0, end: p.end / PPQ }, tracks: p.sources.map(s => ({ id: s.id, notes: [] })) };
