@@ -29,6 +29,17 @@ assert.match(await page.locator('.fx-slot').first().textContent(),/Flanger/);
 await page.getByLabel('Psy Bass mixer routing',{exact:true}).selectOption('1');
 assert.match(await page.locator('.mixer h2').textContent(),/Mix 1/);
 await page.getByLabel('Psy Bass mixer routing',{exact:true}).selectOption('4');
+// A cancelled pointer gesture restores both the pad and its uncommitted captured points.
+await page.getByRole('button',{name:'Arm XY capture',exact:true}).click();
+const cancelledPad=page.getByRole('group',{name:'Flanger XY performance'});
+await cancelledPad.scrollIntoViewIfNeeded();
+const cancelledBox=await cancelledPad.boundingBox();
+await page.mouse.move(cancelledBox.x+20,cancelledBox.y+20); await page.mouse.down();
+await page.mouse.move(cancelledBox.x+70,cancelledBox.y+70);
+await cancelledPad.dispatchEvent('pointercancel'); await page.mouse.up();
+assert.match(await cancelledPad.textContent(),/X 0.50 \/ Y 0.50/);
+await page.getByRole('button',{name:'Stop XY capture',exact:true}).click();
+assert.match(await page.locator('.xy-section').textContent(),/No committed take/);
 await page.getByRole('button',{name:'Arm XY capture',exact:true}).click();
 const pad=page.getByRole('group',{name:'Flanger XY performance'}); await pad.scrollIntoViewIfNeeded(); const box=await pad.boundingBox();
 await page.mouse.move(box.x+box.width*.2,box.y+box.height*.8);await page.mouse.down();
@@ -57,6 +68,6 @@ for(const width of [1440,1100,760,390]){
  assert.equal(overflow,false,`Page overflow at${width}`);
 }
 assert.deepEqual(errors,[]);assert.equal(requests.some(u=>!u.startsWith('http://127.0.0.1:5186/')),false);
-const report={passed:true,kind:'workflow-prototype-browser-journey',at:new Date().toISOString(),sourceRevision:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),sourceDirty:execFileSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).trim(),checks:['semantic coverage and unique rendered IDs','independent notes preserve original','ordered effect model','shared mixer routing','XY capture and visual replay','keyboard cutoff and focus','actual musical undo','explicit sound/FX duplication','eight-entry history','no external network requests','no page errors'],recentCount,sizes,errors,screenshots:out};
+const report={passed:true,kind:'workflow-prototype-browser-journey',at:new Date().toISOString(),sourceRevision:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),sourceDirty:execFileSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).trim(),checks:['semantic coverage and unique rendered IDs','independent notes preserve original','ordered effect model','shared mixer routing','XY cancellation rollback, capture and visual replay','keyboard cutoff and focus','actual musical undo','explicit sound/FX duplication','eight-entry history','no external network requests','no page errors'],recentCount,sizes,errors,screenshots:out};
 fs.writeFileSync(out+'browser-result.json',JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify(report));
 } finally { await browser.close(); }

@@ -90,7 +90,7 @@ function edit(d: Document, c: Command) {
     requireFound(d.sources.find(x => x.id === c.source), 'source').cutoff = c.value;
   } else {
     requireFound(d.sources.find(x => x.id === c.source), 'source');
-    if (!c.points.length || c.points.some((p,i) => !Number.isFinite(p.beat) || p.beat < 0 || (i > 0 && p.beat < c.points[i-1].beat) || !Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1)) throw new Error('Invalid paired XY performance');
+    if (!c.points.length || c.points.length > 4096 || c.points.some((p,i) => !Number.isFinite(p.beat) || p.beat < 0 || (i > 0 && p.beat < c.points[i-1].beat) || !Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1)) throw new Error('Invalid paired XY performance');
     d.takes.push({ id: nextId('take', d.takes.map(x => x.id)), target: c.source, points: structuredClone(c.points) });
   }
 }
