@@ -28,6 +28,7 @@ for (const [id, d] of Object.entries(definitions)) for (const p of d.parameters.
  context.bind({ controlId, target: { kind: "instance", id }, parameterId: p.id }, app.snapshot().revision);
 }
 const bundle = process.argv[2]; if (!bundle) throw new Error("Supply an explicitly built OS-local editor runtime bundle");
+const assets = process.argv[3] ? resolve(process.argv[3]) : resolve(bundle, "../fractal-phase3-faces");
 let historyKey = 0;
 const server = createServer(async (request, response) => {
  const send = (code, value) => { response.writeHead(code, { "Content-Type": "application/json" }); response.end(JSON.stringify(value)); };
@@ -48,7 +49,7 @@ const server = createServer(async (request, response) => {
    catch (error) { context.complete("failed", edit.values, Date.now()); throw error; }
   }
   if (request.method === "POST" && ["/undo", "/redo"].includes(request.url)) { const operation = request.url.slice(1); return send(200, await app.execute(envelope(`${operation}${++historyKey}`, [], operation))); }
-  const staticFiles = { "/": [resolve(sdkRoot, "editor/faces.html"), "text/html"], "/diagnostics": [resolve(sdkRoot, "editor/index.html"), "text/html"], "/faces-runtime.js": [resolve(bundle, "../fractal-phase3-faces/faces-runtime.js"), "text/javascript"], "/faces-runtime.css": [resolve(bundle, "../fractal-phase3-faces/faces-runtime.css"), "text/css"], "/runtime.js": [resolve(bundle), "text/javascript"], "/style.css": [resolve(sdkRoot, "editor/style.css"), "text/css"] };
+  const staticFiles = { "/": [resolve(sdkRoot, "editor/faces.html"), "text/html"], "/diagnostics": [resolve(sdkRoot, "editor/index.html"), "text/html"], "/faces-runtime.js": [resolve(assets, "faces-runtime.js"), "text/javascript"], "/faces-runtime.css": [resolve(assets, "faces-runtime.css"), "text/css"], "/runtime.js": [resolve(bundle), "text/javascript"], "/style.css": [resolve(sdkRoot, "editor/style.css"), "text/css"] };
   if (request.method === "GET" && Object.hasOwn(staticFiles, request.url)) { const [path, mime] = staticFiles[request.url]; response.writeHead(200, { "Content-Type": mime }); return response.end(await readFile(path)); }
   send(404, { message: "Not found" });
  } catch (error) { send(400, errorData(error)); }
