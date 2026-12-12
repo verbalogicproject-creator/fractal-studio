@@ -125,6 +125,11 @@ export const commands = {
   "placement.edit": define("Move/trim a placement with explicit source offset", object({ placementId: id, laneId: id, start: tick, duration, offset: tick }), "placement", "placementId", (p, a) => {
     const { placementId, ...values } = a; Object.assign(find(p.placements, placementId), values);
   }),
+  "audio.route": define("Route a Playlist audio clip to a mixer strip", object({ placementId: id, mixerId: id }), "placement", "placementId", (p, a) => {
+    const clip = find(p.placements, a.placementId);
+    if (!("audio" in clip)) fail("UNAVAILABLE", "Audio clip routing is unavailable");
+    clip.audio.mixerId = a.mixerId;
+  }),
   "placement.remove": define("Remove placement while retaining content", object({ placementId: id }), "placement", "placementId", (p, a) => { find(p.placements, a.placementId); p.placements = p.placements.filter(c => c.id !== a.placementId); }),
   "pattern.make_unique": define("Fork this placement's notes; retain instrument/mixer/FX sharing", object({ placementId: id, patternId: id, noteIds: array(id) }), "placement", "placementId", (p, a) => {
     const clip = find(p.placements, a.placementId);

@@ -227,6 +227,15 @@ function Composer({ initial }: { initial: State }) {
     edits.push({ type: "source.route", args: { sourceId: instrument.id, mixerId } });
     await send(edits, `Route ${instrument.name} to FX ${String(number).padStart(2, "0")}`, p.revision);
   }
+  async function importAudio(file: File, start: number, mixerId: string) {
+    const query = new URLSearchParams({ name: file.name.replace(/\.wav$/i, ""), start: String(start), mixerId, revision: String(p.revision) });
+    const response = await fetch(`/api/audio-clip?${query}`, { method: "POST", body: file });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message);
+    await refresh();
+    setPlaylistId(result.placementId);
+    setNotice(result.warning || "Playlist WAV ready.");
+  }
   function selectPlacement(item: Placement) {
     setPlaylistId(item.id);
     if (item.kind === "pattern") { setClip(item.id); setNote(""); }
@@ -436,6 +445,7 @@ function Composer({ initial }: { initial: State }) {
       <DesktopWindow id="playlist" onInteraction={observe} subtitle="Arrangement">
         <Playlist project={p} chosenId={p.placements.some(item => item.id === playlistId) ? playlistId : clip?.id}
           range={selectionRange} onRange={setSelectionRange} select={selectPlacement} open={openPlacement} busy={busy}
+          importAudio={state.samples ? (file, start, mixerId) => invoke(() => importAudio(file, start, mixerId)) : undefined}
           submit={(edits, label) => invoke(() => send(edits, label))} menu={menuHandlers} playTick={playTick ?? 0} playing={playTick !== undefined}/>
       </DesktopWindow>
       <DesktopWindow id="rack" onInteraction={observe} subtitle="Edits play through the native engine"><div className="composer-panel"><h2>{pattern?.name}</h2>

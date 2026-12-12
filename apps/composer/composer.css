@@ -145,3 +145,7 @@
 .module-fx-channel { display:flex; align-items:center; gap:5px; color:#e9ca9d; font-size:11px; }
 .module-fx-channel input,.module-fx-channel output { box-sizing:border-box; width:45px; min-height:23px; padding:3px 4px; color:#ffead0; background:#664632; border:1px solid #9a7458; border-radius:3px; font-variant-numeric:tabular-nums; text-align:center; }
 .routing-number { color:#c2d4d1; font-size:10px; line-height:1; font-variant-numeric:tabular-nums; }
+
+.clip-audio { background:#313f53; border-color:#718da6; }
+.clip-audio .playlist-clip-label { color:#e1eef6; background:#475e75; }
+.playlist-audio-peak { stroke:#c9eaf3; stroke-width:1; }

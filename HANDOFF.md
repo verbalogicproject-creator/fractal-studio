@@ -1,4 +1,12 @@
-# A19 mixer trial
+# A19 Playlist audio trial
+
+[Port 5210](http://127.0.0.1:5210) is a separate trial with waveform clips routed
+through FX 63 and Delay. The [trial guide](docs/a19-playlist-audio.md) describes
+import, route, trim, split, and the scoped verification. Current limits include
+resident WAV input at its original speed. Continue with clip fades, bounded
+streaming, pitch-preserving stretch and the Space 3D return.
+
+## A19 mixer trial
 
 The Linux mixer trial on port 5208 includes group buses, pre/post-fader sends,
 returns, solo/mute, Pro Filter and Delay. See the [mixer guide and limits](docs/a19-mixer-preview.md).

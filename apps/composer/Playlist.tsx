@@ -1,6 +1,6 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Command } from "../../packages/project/src/commands.ts";
-import type { Project } from "../../packages/project/src/model.ts";
+import { mixerChannelNumbers, type Project } from "../../packages/project/src/model.ts";
 import { barAt, snapTick } from "../../packages/engine/musical-grid.ts";
 import { frameAtTick } from "../../packages/engine/automation.ts";
 import { beyondSlop } from "../../packages/engine/music/grid.ts";
@@ -14,7 +14,8 @@ type RangeDrag = { anchor: number; previous: TimeRange | undefined };
 const uid = (prefix: string) => `${prefix}-${crypto.randomUUID()}`;
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
-function ClipPreview({ project, clip }: { project: Project; clip: Placement }) {
+type Peaks = [number, number][];
+function ClipPreview({ project, clip, peaks }: { project: Project; clip: Placement; peaks?: Peaks }) {
   const shape = useMemo(() => {
     if (clip.kind === "automation") {
       const curve = project.automation.find(curve => curve.id === clip.contentId)!;
@@ -35,6 +36,13 @@ function ClipPreview({ project, clip }: { project: Project; clip: Placement }) {
     return {};
   }, [project, clip.contentId, clip.duration, clip.offset, clip.kind]);
   return <svg aria-hidden="true" className="playlist-clip-content" viewBox="0 0 1000 100" preserveAspectRatio="none">
+    {peaks && "audio" in clip && peaks.map(([low, high], index) => {
+      const position = (index + .5) * clip.audio.sourceLength / peaks.length;
+      if (position < clip.offset || position >= clip.offset + clip.duration) return null;
+      const x = (position - clip.offset) * 1000 / clip.duration;
+      return <line key={index} x1={x} x2={x} y1={50 - high * 45} y2={50 - low * 45}
+        className="playlist-audio-peak" vectorEffect="non-scaling-stroke"/>;
+    })}
     {shape.notes?.map(note => <line key={note.id} x1={note.x} x2={note.end} y1={note.y} y2={note.y}
       className="playlist-midi-note" vectorEffect="non-scaling-stroke"/>)}
     {shape.paths?.map((path, axis) => <g key={axis}>
@@ -44,18 +52,54 @@ function ClipPreview({ project, clip }: { project: Project; clip: Placement }) {
   </svg>;
 }
 
-export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing }: {
+export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing, importAudio }: {
   project: Project; chosenId?: string; range?: TimeRange; busy: boolean;
   onRange: (range?: TimeRange) => void; select: (clip: Placement) => void; open: (clip: Placement) => void;
   submit: (commands: Command[], label: string) => void; menu: Menu; playTick: number; playing: boolean;
+  importAudio?: (file: File, start: number, mixerId: string) => void;
 }) {
   const [zoom, setZoom] = useState(1), [snap, setSnap] = useState(1), [draft, setDraft] = useState<Placement>();
+  const [importMixer, setImportMixer] = useState("");
+  const file = useRef<HTMLInputElement>(null);
+  const [waveforms, setWaveforms] = useState<Record<string, Peaks>>({});
+  const media = useMemo(() => new Map(project.media.map(item => [item.id, item])), [project.media]);
+  const waveformKey = [...new Set(project.placements.filter(clip => clip.kind === "audio").map(clip => media.get(clip.contentId)?.sha256))]
+    .filter(Boolean).sort().join(",");
+  const waveformCache = useRef<Record<string, Peaks>>({});
+  useEffect(() => {
+    if (!waveformKey) return;
+    const abort = new AbortController();
+    async function loadWaveforms() {
+      for (const sha256 of waveformKey.split(",")) {
+        if (abort.signal.aborted) return;
+        if (waveformCache.current[sha256]) continue;
+        try {
+          const response = await fetch(`/api/waveform?sha256=${sha256}`, { signal: abort.signal });
+          if (!response.ok) continue;
+          const { peaks } = await response.json() as { peaks: Peaks };
+          if (abort.signal.aborted) return;
+          waveformCache.current[sha256] = peaks;
+          setWaveforms({ ...waveformCache.current });
+        } catch {
+          if (abort.signal.aborted) return;
+        }
+      }
+    }
+    void loadWaveforms();
+    return () => abort.abort();
+  }, [waveformKey, project.revision, project.id]);
   const [sectionName, setSectionName] = useState("");
   const [ruler, rulerWidth] = useWidth<HTMLDivElement>();
   const drag = useRef<Drag>(null), rangeDrag = useRef<RangeDrag>(null), moved = useRef(false);
   const marks = useTimeMarks(project.meter, 0, project.end, rulerWidth);
   const position = (tick: number) => `${tick / project.end * 100}%`;
   const selected = project.placements.find(clip => clip.id === chosenId);
+  const numbers = mixerChannelNumbers(project.mixers);
+  const strips = project.mixers.slice().sort((a, b) => numbers.get(a.id)! - numbers.get(b.id)!);
+  const importTarget = strips.find(strip => strip.id === importMixer)?.id ?? strips[0].id;
+  const fxOptions = strips.map(strip => <option key={strip.id} value={strip.id}>
+    {String(numbers.get(strip.id)).padStart(2, "0")} · {strip.name}
+  </option>);
   const lanePlacements = useMemo(() => project.lanes.map(lane => {
     const ends: number[] = [];
     const clips = project.placements.filter(item => item.laneId === lane.id).sort((a, b) => a.start - b.start).map(clip => {
@@ -90,7 +134,8 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
   function nameOf(clip: Placement) {
     if (clip.kind === "pattern") return project.patterns.find(item => item.id === clip.contentId)!.name;
     if (clip.kind === "automation") return project.automation.find(item => item.id === clip.contentId)!.name;
-    return project.media.find(item => item.id === clip.contentId)?.path.split("/").at(-1) ?? "Audio";
+    const source = media.get(clip.contentId);
+    return project.lanes.find(lane => lane.id === clip.laneId)?.name || source?.provenance || "WAV";
   }
   function modify(gesture: Drag, clientX: number) {
     const { clip, mode } = gesture;
@@ -104,11 +149,19 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
     }
     const content = clip.kind === "pattern" ? project.patterns.find(item => item.id === clip.contentId)
       : project.automation.find(item => item.id === clip.contentId);
-    const maxEnd = Math.min(project.end, content ? clip.start + content.length - clip.offset : end);
+    const length = "audio" in clip ? clip.audio.sourceLength : content?.length;
+    const maxEnd = Math.min(project.end, length === undefined ? end : clip.start + length - clip.offset);
     return { ...clip, duration: clamp(aligned(end + delta), clip.start + 1, maxEnd) - clip.start };
   }
   function commitClip(next: Placement, label: string) {
     submit([{ type: "placement.edit", args: { placementId: next.id, laneId: next.laneId, start: next.start, duration: next.duration, offset: next.offset } }], label);
+  }
+  function splitAudio(clip: Placement, at: number) {
+    const left = at - clip.start;
+    submit([
+      { type: "placement.edit", args: { placementId: clip.id, laneId: clip.laneId, start: clip.start, offset: clip.offset, duration: left } },
+      { type: "placement.add", args: { ...clip, id: uid("audio"), start: at, offset: clip.offset + left, duration: clip.duration - left } },
+    ], "Split audio clip");
   }
   function repeat(clip: Placement) {
     submit([{ type: "placement.add", args: { ...clip, id: uid("clip"), start: clip.start + clip.duration } }], "Repeat linked");
@@ -122,6 +175,18 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
 
   return <div className="arrangement">
     <div className="timeline-tools">
+      {importAudio && <>
+        <button disabled={busy} onClick={() => file.current?.click()}>Import WAV clip</button>
+        <label>Import to FX <select aria-label="Import WAV to FX" value={importTarget} disabled={busy}
+          onChange={event => setImportMixer(event.target.value)}>{fxOptions}</select></label>
+        <input ref={file} type="file" accept=".wav,audio/wav" hidden aria-label="Playlist WAV file" onChange={event => {
+          const wav = event.currentTarget.files?.[0]; event.currentTarget.value = "";
+          if (wav) importAudio(wav, range?.start ?? selected?.start ?? 0, importTarget);
+        }}/>
+      </>}
+      {selected && "audio" in selected && <label>Clip FX <select aria-label="Clip FX channel" value={selected.audio.mixerId} disabled={busy}
+        onChange={event => submit([{ type: "audio.route", args: { placementId: selected.id, mixerId: event.target.value } }],
+          "Route Playlist WAV")}>{fxOptions}</select></label>}
       <label>Zoom <select aria-label="Playlist zoom" value={zoom} onChange={event => setZoom(Number(event.target.value))}>
         <option value={1}>Fit</option><option value={2}>2×</option><option value={4}>4×</option><option value={8}>8×</option>
       </select></label>
@@ -191,16 +256,24 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
             {lane.clips.map(({ clip, row }) => {
               const shown = draft?.id === clip.id ? draft : clip, name = nameOf(clip);
               const active = chosenId === clip.id;
-              const handlers = menu(name, [
+              const handlersAt = (split: number) => menu(name, [
+                  ...(clip.kind === "audio" ? [{ label: "Split here", run: () => splitAudio(clip, split),
+                    disabled: busy || split <= clip.start || split >= clip.start + clip.duration }] : []),
                   { label: clip.kind === "automation" ? "Open automation" : "Open piano roll", run: () => open(clip), disabled: clip.kind === "audio" },
                   { label: "Make unique", run: () => unique(clip), disabled: busy || clip.kind === "audio" },
                   { label: "Repeat linked", run: () => repeat(clip), disabled: busy || clip.start + clip.duration * 2 > project.end },
                   { label: "Remove clip", run: () => submit([{ type: "placement.remove", args: { placementId: clip.id } }], "Remove clip"), disabled: busy },
                 ]);
+              const handlers = handlersAt(range?.start ?? clip.start + Math.floor(clip.duration / 2));
               return <div key={clip.id} role="button" tabIndex={0} aria-label={`Select ${clip.id}`} title={name}
                 className={`playlist-clip clip-${clip.kind}${active ? " clip-selected" : ""}`}
                 style={{ left: position(shown.start), width: position(shown.duration), top: row * 64 + 3 }}
                 {...handlers}
+                onContextMenu={event => {
+                  const lanes = event.currentTarget.parentElement!.getBoundingClientRect();
+                  const tick = tickAt(event.clientX, lanes);
+                  handlersAt(snap ? snapTick(project.meter, tick, snap) : tick).onContextMenu?.(event);
+                }}
                 onPointerDown={event => {
                   moved.current = false;
                   if (event.button !== 0 || busy) return;
@@ -237,7 +310,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
                   handlers.onKeyDown?.(event);
                 }}>
                 <span className="playlist-clip-label">{name}</span>
-                <ClipPreview project={project} clip={shown}/>
+                <ClipPreview project={project} clip={shown} peaks={waveforms[media.get(clip.contentId)?.sha256 ?? ""]}/>
                 <span className="trim-handle" data-edge="left" aria-hidden="true"/>
                 <span className="trim-handle" data-edge="right" aria-hidden="true"/>
               </div>;

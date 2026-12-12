@@ -36,10 +36,15 @@ const mediaSchema = object({
   id, path: str(undefined, 1024), sha256: str("^[a-f0-9]{64}$", 64),
   availability: choice("available", "missing"), licence: str(), provenance: str(undefined, 2048),
 });
-export const placementSchema = object({
+const placementFields = {
   id, laneId: id, kind: choice("pattern", "audio", "automation"), contentId: id,
   start: tick, duration, offset: tick,
-});
+};
+const audioPlacement = object({ mixerId: id, sourceBpm: num(1, 1000), sourceLength: duration });
+export const placementSchema = union(
+  object({ ...placementFields, kind: choice("audio"), audio: audioPlacement }),
+  object(placementFields),
+);
 export const projectSchema = object({
   format: choice("fractal-project"), version: num(1, 1, true), id, name: str(),
   revision: num(0, Number.MAX_SAFE_INTEGER, true), ppq: num(PPQ, PPQ, true),
@@ -131,6 +136,10 @@ export function validateProject(value: unknown): Project {
     ref(clip.laneId, "lane");
     ref(clip.contentId, clip.kind === "pattern" ? "pattern" : clip.kind === "audio" ? "media" : "automation");
     if (clip.start + clip.duration > p.end) fail("INVALID", "placement exceeds song end");
+    if ("audio" in clip) {
+      ref(clip.audio.mixerId, "mixer");
+      if (clip.offset + clip.duration > clip.audio.sourceLength) fail("INVALID", "Audio clip exceeds its source");
+    }
     if (clip.kind !== "audio") {
       const content = (clip.kind === "pattern" ? p.patterns : p.automation).find(x => x.id === clip.contentId)!;
       if (clip.offset + clip.duration > content.length) fail("INVALID", "placement exceeds content; repeats use linked placements");

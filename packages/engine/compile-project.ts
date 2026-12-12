@@ -13,6 +13,7 @@ export interface PreparedPlan {
   instances: { id: string; module: string; mixer: number; samplePath?: string }[];
   mixers: { output: number; gain: number; pan: number; mute: boolean; inserts: number[]; route?: MixerRoute }[];
   events: { frame: number; instance: number; voice: number; parameter: string; value: number }[];
+  audio?: { path: string; mixer: number; start: number; end: number; offset: number }[];
   revision: number;
 }
 const audioEffects = new Set(["studio.synth.proeq", "studio.synth.delay", "studio.synth.profilter"]);
@@ -23,12 +24,24 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
   const p = validateProject(value);
   require(Number.isFinite(tailSeconds) && tailSeconds >= 0 && tailSeconds <= 10, "Tail outside prototype bound");
   require(!p.connections.length, "Parameter cable delivery is not implemented yet");
-  require(!p.placements.some(c => c.kind === "audio"), "Audio-clip delivery is not implemented yet");
   require(p.sources.length + p.mixers.reduce((n, m) => n + m.inserts.length, 0) <= 64, "Graph exceeds prototype bounds");
   const frameAt = (tick: number) => frameAtTick(p.tempo, tick);
   const { ordered, indices: mixerIndices, routes, arrivals, sourceEnabled, latency } = planMixer(p, effectLatency);
   const endFrame = frameAt(p.end), frames = endFrame + latency + Math.max(1, Math.round(tailSeconds * 48000));
   require(frames <= 48000 * 60 * 30, "Song exceeds prototype duration bound");
+  const audio: NonNullable<PreparedPlan["audio"]> = [];
+  for (const clip of p.placements) if (clip.kind === "audio") {
+    const master = ordered.at(-1)!;
+    const mixer = "audio" in clip ? mixerIndices.get(clip.audio.mixerId)! : mixerIndices.get(master.id)!;
+    if (!sourceEnabled(ordered[mixer])) continue;
+    const media = p.media.find(item => item.id === clip.contentId)!;
+    const path = samplePaths.get(media.sha256);
+    require(path, `WAV missing for clip ${clip.id}`);
+    const start = frameAt(clip.start), end = frameAt(clip.start + clip.duration);
+    const sourceBpm = "audio" in clip ? clip.audio.sourceBpm : p.tempo[0].bpm;
+    if (end > start) audio.push({ path, mixer, start, end, offset: Math.round(clip.offset * 60 * 48000 / (PPQ * sourceBpm)) });
+  }
+  require(audio.length <= 4096, "Native audio placement bound exceeded");
   const all = [...p.sources.map(s => ({ module: s.instrument, mixer: s.mixerId })), ...ordered.flatMap(m => m.inserts.map(module => ({ module, mixer: m.id })))];
   const instanceIndices = new Map(all.map((item, i) => [item.module.id, i]));
   const definitions = new Map<string, ModuleDefinition>();
@@ -154,14 +167,15 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
   }
   events.sort((a, b) => a.frame - b.frame);
   require(events.length <= 200000 && events.every(e => e.frame < frames), "Prepared event bound exceeded");
-  return { frames, latency, revision: p.revision, instances: all.map(({ module: m, mixer }) => ({ id: m.id, module: curveInstances.has(m.id) ? curveModuleId : m.moduleId, mixer: mixerIndices.get(mixer)!, ...(residentPaths.has(m.id) ? { samplePath: residentPaths.get(m.id)! } : {}) })), mixers: ordered.map(m => ({ output: m.outputId ? mixerIndices.get(m.outputId)! : -1, gain: m.gain, pan: m.pan, mute: m.mute, inserts: m.inserts.map(fx => instanceIndices.get(fx.id)!), route: routes[mixerIndices.get(m.id)!] })), events };
+  return { frames, latency, ...(audio.length ? { audio } : {}), revision: p.revision, instances: all.map(({ module: m, mixer }) => ({ id: m.id, module: curveInstances.has(m.id) ? curveModuleId : m.moduleId, mixer: mixerIndices.get(mixer)!, ...(residentPaths.has(m.id) ? { samplePath: residentPaths.get(m.id)! } : {}) })), mixers: ordered.map(m => ({ output: m.outputId ? mixerIndices.get(m.outputId)! : -1, gain: m.gain, pan: m.pan, mute: m.mute, inserts: m.inserts.map(fx => instanceIndices.get(fx.id)!), route: routes[mixerIndices.get(m.id)!] })), events };
 }
 export function encodePlan(plan: PreparedPlan): string {
   const quote = (value: string) => JSON.stringify(value);
   const withSamples = plan.instances.some(instance => instance.samplePath !== undefined);
-  const withRouting = plan.mixers.some(m => m.route && (!m.route.dry || m.route.sends.length || m.route.inputDelay || m.route.outputDelay));
-  const version = withRouting ? 3 : withSamples ? 2 : 1;
-  return [`FRACTAL_PLAN ${version} 48000 ${plan.frames} ${plan.instances.length} ${plan.mixers.length} ${plan.events.length}`,
+  const withAudio = Boolean(plan.audio?.length);
+  const withRouting = withAudio || plan.mixers.some(m => m.route && (!m.route.dry || m.route.sends.length || m.route.inputDelay || m.route.outputDelay));
+  const version = withAudio ? 4 : withRouting ? 3 : withSamples ? 2 : 1;
+  return [`FRACTAL_PLAN ${version} 48000 ${plan.frames} ${plan.instances.length} ${plan.mixers.length} ${plan.events.length}${withAudio ? ` ${plan.audio!.length}` : ""}`,
     ...plan.instances.map(x => `${quote(x.id)} ${quote(x.module)} ${x.mixer}${version >= 2 ? ` ${quote(x.samplePath ?? "")}` : ""}`),
     ...plan.mixers.map(m => {
       const base = [m.output, m.gain, m.pan, Number(m.mute), m.inserts.length, ...m.inserts];
@@ -170,5 +184,6 @@ export function encodePlan(plan: PreparedPlan): string {
       return [...base, Number(route.dry), route.outputDelay, route.inputDelay, route.sends.length,
         ...route.sends.flatMap(send => [send.output, send.gain, Number(send.pre), send.delay])].join(" ");
     }),
-    ...plan.events.map(e => `${e.frame} ${e.instance} ${e.voice} ${quote(e.parameter)} ${e.value}`), ""].join("\n");
+    ...plan.events.map(e => `${e.frame} ${e.instance} ${e.voice} ${quote(e.parameter)} ${e.value}`),
+    ...(plan.audio ?? []).map(clip => `${quote(clip.path)} ${clip.mixer} ${clip.start} ${clip.end} ${clip.offset}`), ""].join("\n");
 }

@@ -42,10 +42,14 @@ constexpr int quantum=16, voices=16;
 #ifdef FRACTAL_SAMPLE_SYNTH
 using ResidentResources = std::map<std::string, std::shared_ptr<const sample::Asset>>;
 #endif
-constexpr std::size_t maxEvents=200000, maxInstances=64, maxMixers=64;
+constexpr std::size_t maxEvents=200000, maxInstances=64, maxMixers=64, maxAudioClips=4096;
 void require(bool ok, const char* reason) { if(!ok) throw std::invalid_argument(reason); }
 #ifdef FRACTAL_SAMPLE_SYNTH
-std::shared_ptr<const sample::Asset> loadResident(const std::string& path, std::size_t& remaining) {
+struct PCM {
+  std::uint32_t rate, frames, channels;
+  std::vector<float> audio;
+};
+PCM readPCM(const std::string& path, std::size_t& remaining) {
   require(std::endian::native == std::endian::little, "Resident sample container requires little-endian host");
   std::ifstream file(path, std::ios::binary);
   std::uint32_t rate{}, frames{}, channels{};
@@ -54,12 +58,17 @@ std::shared_ptr<const sample::Asset> loadResident(const std::string& path, std::
   for(auto* field : {&rate, &frames, &channels}) file.read(reinterpret_cast<char*>(field), sizeof(*field));
   require(bool(file) && magic == std::array<char,4>{'F','R','S','1'} && rate>=8000 && rate<=192000 && frames>=2 && frames<=rate*30 && (channels==1||channels==2), "Malformed resident sample");
   const auto count=std::size_t(frames)*channels;
-  require(count<=remaining, "Resident sample graph memory bound exceeded");
+  require(count<=remaining&&count<=3*1024*1024, "Resident sample graph memory bound exceeded");
   std::vector<float> audio(count);
   require(bool(file.read(reinterpret_cast<char*>(audio.data()), count*sizeof(float))) && file.peek()==std::char_traits<char>::eof(), "Truncated or oversized resident sample");
-  auto asset=std::make_shared<const sample::Asset>(int(rate),std::span(audio.data(),frames), channels==2?std::span<const float>(audio.data()+frames,frames):std::span<const float>{});
+  require(std::all_of(audio.begin(), audio.end(), [](float v){return std::isfinite(v);}), "Nonfinite resident audio");
   remaining-=count;
-  return asset;
+  return {rate,frames,channels,std::move(audio)};
+}
+std::shared_ptr<const sample::Asset> loadResident(const std::string& path, std::size_t& remaining) {
+  const auto pcm=readPCM(path,remaining);
+  return std::make_shared<const sample::Asset>(int(pcm.rate),std::span(pcm.audio.data(),pcm.frames),
+    pcm.channels==2?std::span<const float>(pcm.audio.data()+pcm.frames,pcm.frames):std::span<const float>{});
 }
 #endif
 struct Control { float initial=0, scheduled=0; bool held=false; };
@@ -72,6 +81,29 @@ struct Voice {
 };
 struct Node { bool instrument; int mixer; std::vector<std::unique_ptr<Voice>> voices; };
 struct Buffer { std::array<float,quantum> left{},right{}; };
+#ifdef FRACTAL_SAMPLE_SYNTH
+struct PreparedClip {
+  const PCM* pcm;
+  int mixer;
+  std::uint64_t start,end,offset;
+  void mix(Buffer& buffer, std::uint64_t frame, std::uint64_t limit) const noexcept {
+    const auto last=std::min(limit,end);
+    for(auto f=std::max(frame,start);f<last;++f) {
+      const auto source=(f-start+offset)*pcm->rate;
+      const auto i=source/48000;
+      if(i>=pcm->frames)break;
+      const auto next=std::min(i+1,std::uint64_t(pcm->frames-1));
+      const auto t=float(source%48000)/48000.f;
+      const auto read=[&](std::size_t base) {
+        const auto a=pcm->audio[base+i], b=pcm->audio[base+next];
+        return a+(b-a)*t;
+      };
+      buffer.left[f-frame]+=read(0);
+      buffer.right[f-frame]+=read(pcm->channels==2?pcm->frames:0);
+    }
+  }
+};
+#endif
 struct Alignment {
   std::vector<std::array<float,2>> samples;
   std::size_t cursor=0;
@@ -103,9 +135,10 @@ struct Change { std::uint64_t frame; float* zone; Control* control; float value;
 }
 Plan readPlan(const std::string& path) {
   std::ifstream in(path); require(bool(in),"Cannot open prepared plan");
-  std::string magic; int version, rate; std::size_t ni,nm,ne; Plan p;
+  std::string magic; int version, rate; std::size_t ni,nm,ne,na=0; Plan p;
   require(bool(in>>magic>>version>>rate>>p.frames>>ni>>nm>>ne),"Malformed plan header");
-  require(magic=="FRACTAL_PLAN"&&(version>=1&&version<=3)&&rate==48000,"Unsupported native plan version/rate");
+  require(magic=="FRACTAL_PLAN"&&(version>=1&&version<=4)&&rate==48000,"Unsupported native plan version/rate");
+  if(version==4)require(bool(in>>na)&&na<=maxAudioClips,"Audio clip count bound exceeded");
   require(p.frames>0&&p.frames<=48000ull*60*30&&ni<=maxInstances&&nm>0&&nm<=maxMixers&&ne<=maxEvents,"Plan bounds exceeded");
   for(std::size_t i=0;i<ni;++i) { Instance x; require(bool(in>>std::quoted(x.id)>>std::quoted(x.module)>>x.mixer),"Malformed instance");if(version>=2)require(bool(in>>std::quoted(x.samplePath))&&x.samplePath.size()<4096,"Malformed resident path");p.instances.push_back(std::move(x)); }
   for(std::size_t i=0;i<nm;++i) {
@@ -114,7 +147,7 @@ Plan readPlan(const std::string& path) {
     require((mute==0||mute==1)&&count<=maxInstances,"Invalid mixer flags/count");
     m.mute=mute;
     for(std::size_t j=0;j<count;++j){int index;require(bool(in>>index),"Missing insert");m.inserts.push_back(index);}
-    if(version==3) {
+    if(version>=3) {
       int dry; std::size_t sends;
       require(bool(in>>dry>>m.outputDelay>>m.inputDelay>>sends)&&(dry==0||dry==1)&&sends<=64,"Malformed mixer routes");
       m.dry=dry!=0;
@@ -128,6 +161,11 @@ Plan readPlan(const std::string& path) {
     p.mixers.push_back(std::move(m));
   }
   for(std::size_t i=0;i<ne;++i){Event e;require(bool(in>>e.frame>>e.instance>>e.voice>>std::quoted(e.parameter)>>e.value),"Malformed event");p.events.push_back(std::move(e));}
+  for(std::size_t i=0;i<na;++i) {
+    AudioClip clip;
+    require(bool(in>>std::quoted(clip.path)>>clip.mixer>>clip.start>>clip.end>>clip.offset),"Malformed audio clip");
+    p.audio.push_back(std::move(clip));
+  }
   std::string extra;require(!(in>>extra),"Trailing plan data");return p;
 }
 struct Graph::Impl {
@@ -139,6 +177,10 @@ struct Graph::Impl {
   std::vector<std::string> identities;
 #ifdef FRACTAL_SAMPLE_SYNTH
   ResidentResources resources;
+  std::map<std::string,PCM> clipPCM;
+  std::vector<PreparedClip> clips;
+  std::vector<const PreparedClip*> activeClips;
+  std::size_t nextClip=0;
 #endif
   std::vector<Node> nodes; std::vector<Mixer> mixers; std::vector<Buffer> buffers, sources;
   std::vector<Routing> routing;
@@ -178,7 +220,19 @@ struct Graph::Impl {
     }
     require(master==int(mixers.size())-1,"Master must be terminal");
 #ifdef FRACTAL_SAMPLE_SYNTH
-    std::size_t sampleBudget=6*1024*1024; // At most 48 MiB of decoded doubles per graph.
+    std::size_t sampleBudget=6*1024*1024; // Shared sample value budget for instruments and Playlist audio.
+    require(p.audio.size()<=maxAudioClips,"Audio clip count bound exceeded");
+    for(const auto& clip:p.audio) {
+      require(clip.mixer>=0&&clip.mixer<int(mixers.size())&&clip.start<clip.end&&clip.end<=frames
+        &&clip.offset<=48000ull*60*30&&!clip.path.empty()&&clip.path.size()<4096,"Invalid audio clip");
+      auto resource=clipPCM.find(clip.path);
+      if(resource==clipPCM.end())resource=clipPCM.emplace(clip.path,readPCM(clip.path,sampleBudget)).first;
+      clips.push_back({&resource->second,clip.mixer,clip.start,clip.end,clip.offset});
+    }
+    std::stable_sort(clips.begin(),clips.end(),[](const auto& a,const auto& b){return a.start<b.start;});
+    activeClips.reserve(clips.size());
+#else
+    require(p.audio.empty(),"Native Playlist audio support is unavailable");
 #endif
     for(const auto& instance:p.instances) {
       require(instance.id.size()>0&&instance.id.size()<=96&&std::find(identities.begin(),identities.end(),instance.id)==identities.end(),"Duplicate/invalid native instance identity");identities.push_back(instance.id);
@@ -257,6 +311,15 @@ struct Graph::Impl {
       buffers[i]={};
       if(mixers[i].inputDelay)sources[i]={};
     }
+#ifdef FRACTAL_SAMPLE_SYNTH
+    const auto through=generated+n;
+    std::erase_if(activeClips,[&](const auto* clip){return clip->end<=generated;});
+    while(nextClip<clips.size()&&clips[nextClip].start<through)activeClips.push_back(&clips[nextClip++]);
+    for(const auto* clip:activeClips) {
+      auto& b=mixers[clip->mixer].inputDelay?sources[clip->mixer]:buffers[clip->mixer];
+      clip->mix(b,generated,through);
+    }
+#endif
     for(auto& node:nodes)if(node.instrument)for(auto& ptr:node.voices) {
       auto& v=*ptr;if(!v.awake)continue;float* out[]{v.left.data(),v.right.data()};v.processor->compute(n,nullptr,out);
       auto& b=mixers[node.mixer].inputDelay?sources[node.mixer]:buffers[node.mixer];for(int i=0;i<n;++i){b.left[i]+=v.left[i];b.right[i]+=v.right[i];}
@@ -320,6 +383,9 @@ void Graph::rewind() noexcept {
     route.input.rewind(); route.output.rewind();
     for(auto& send:route.sends)send.rewind();
   }
+#ifdef FRACTAL_SAMPLE_SYNTH
+  s.activeClips.clear();s.nextClip=0;
+#endif
   s.next=0;s.generated=0;s.consumed=0;s.bad=0;s.available=0;s.offset=0;
   s.head.store(0,std::memory_order_relaxed);s.tail.store(0,std::memory_order_relaxed);
   s.published.store(0,std::memory_order_release);s.publishedBad.store(0,std::memory_order_release);

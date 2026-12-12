@@ -44,7 +44,11 @@ export function planMixer(project: Project, latencyOf: (id: string) => number) {
     for (const send of route.sends) arrivals[send.output] = Math.max(arrivals[send.output], departure);
   }
   let delayFrames = 0;
+  const master = ordered.at(-1)!;
   const localSources = new Set(project.sources.map(s => s.mixerId));
+  for (const clip of project.placements) if (clip.kind === "audio") {
+    localSources.add("audio" in clip ? clip.audio.mixerId : master.id);
+  }
   for (const [i, route] of routes.entries()) {
     if (sourceEnabled(ordered[i]) && localSources.has(ordered[i].id)) route.inputDelay = arrivals[i];
     if (route.dry && route.output >= 0) route.outputDelay = arrivals[route.output] - departures[i];

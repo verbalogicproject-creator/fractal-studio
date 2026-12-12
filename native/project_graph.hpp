@@ -15,7 +15,8 @@ struct Mixer {
   std::vector<Send> sends{};
 };
 struct Event { std::uint64_t frame; int instance, voice; std::string parameter; float value; };
-struct Plan { std::uint64_t frames; std::vector<Instance> instances; std::vector<Mixer> mixers; std::vector<Event> events; };
+struct AudioClip { std::string path; int mixer; std::uint64_t start, end, offset; };
+struct Plan { std::uint64_t frames; std::vector<Instance> instances; std::vector<Mixer> mixers; std::vector<Event> events; std::vector<AudioClip> audio{}; };
 Plan readPlan(const std::string& path);
 class Graph {
   struct Impl; std::unique_ptr<Impl> impl_;

@@ -99,3 +99,19 @@ test("mixer sends align at the master and soloing the return isolates the wet br
   project.mixers.find(m => m.id === "wet")!.outputId = "bassStrip";
   assert.throws(() => compileProject(project, catalogue), /mixer routing cycle/);
 });
+
+test("Playlist WAV follows the numbered strip and uses a bounded native audio plan", async () => {
+  const { app, catalogue } = await fixture();
+  const p = app.snapshot();
+  const hash = "a".repeat(64);
+  p.mixers.push({ id: "clipBus", name: "Audio", kind: "channel", fxChannel: 63, outputId: "master",
+    gain: .5, pan: 0, mute: false, solo: false, inserts: [], sends: [] });
+  p.media.push({ id: "wav", path: `media/${hash}.wav`, sha256: hash, availability: "available", licence: "test", provenance: "Fixture" });
+  p.placements.push({ id: "wavClip", kind: "audio", laneId: "lane", contentId: "wav", start: 480, duration: 960,
+    offset: 240, audio: { mixerId: "clipBus", sourceBpm: 120, sourceLength: 4800 } });
+  assert.throws(() => compileProject(p, catalogue), /WAV missing for clip/);
+  const plan = compileProject(p, catalogue, 1, new Map([[hash, "/prepared/fixture.f32"]]));
+  assert.deepEqual(plan.audio, [{ path: "/prepared/fixture.f32", mixer: 0, start: 9931, end: 29793, offset: 6000 }]);
+  assert.match(encodePlan(plan), /^FRACTAL_PLAN 4 48000 /);
+  assert.match(encodePlan(plan), /"\/prepared\/fixture\.f32" 0 9931 29793 6000\n$/);
+});

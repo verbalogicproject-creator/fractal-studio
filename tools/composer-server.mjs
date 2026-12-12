@@ -96,8 +96,11 @@ async function withPreparedProject(project, work) {
   try {
     const paths = new Map();
     let budget = 6 * 1024 * 1024;
-    for (const { instrument: instance } of prepared.project.sources) if (instance.moduleId === "studio.synth.samplesynth") {
-      const hash = instance.state.sampleSha256;
+    const hashes = new Set(prepared.project.sources.filter(s => s.instrument.moduleId === "studio.synth.samplesynth").map(s => s.instrument.state.sampleSha256));
+    for (const clip of prepared.project.placements) if (clip.kind === "audio") {
+      hashes.add(prepared.project.media.find(item => item.id === clip.contentId).sha256);
+    }
+    for (const hash of hashes) {
       if (paths.has(hash)) continue;
       const sample = prepared.derived.get(hash) ?? await load(hash);
       budget -= sample.frames * sample.channels.length;
@@ -248,6 +251,25 @@ async function switchProject(candidate) {
 async function handle(request, response) {
   if (request.headers.host !== `127.0.0.1:${port}` || request.method === "POST" && request.headers.origin !== origin) return json(response, 403, { message: "Same-origin loopback request required" });
   if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: { ...nativeStatus, frame: Math.max(0, nativeStatus.frame - outputLatency) }, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
+  if (request.method === "GET" && request.url.startsWith("/api/waveform?")) {
+    const hash = new URL(request.url, origin).searchParams.get("sha256");
+    const project = app.snapshot();
+    const audioMedia = new Set(project.placements.filter(clip => clip.kind === "audio").map(clip => clip.contentId));
+    if (!project.media.some(item => item.sha256 === hash && audioMedia.has(item.id))) {
+      return json(response, 404, { message: "Playlist WAV unavailable" });
+    }
+    const { frames, channels } = await loadResidentWav(residentDirectory, hash);
+    const bins = Math.min(frames, 192);
+    const peaks = Array.from({ length: bins }, (_, bin) => {
+      const start = Math.floor(bin * frames / bins), end = Math.floor((bin + 1) * frames / bins);
+      let low = 0, high = 0;
+      for (const channel of channels) for (let frame = start; frame < end; frame++) {
+        low = Math.min(low, channel[frame]); high = Math.max(high, channel[frame]);
+      }
+      return [low, high];
+    });
+    return json(response, 200, { peaks });
+  }
   if (request.method === "GET" && request.url === "/api/archive") { response.writeHead(200, { "Content-Type": "application/json", "Content-Disposition": 'attachment; filename="composition.fractal.json"' }); return response.end(encode(app)); }
   if (request.method === "GET" && request.url === "/api/bundle") {
     const bundle = await encodeBundle(app, residentDirectory);
@@ -256,6 +278,36 @@ async function handle(request, response) {
   }
   if (request.method === "POST") {
     const url = new URL(request.url, origin);
+    if (url.pathname === "/api/audio-clip" && values.samples) {
+      const project = app.snapshot(), revision = Number(url.searchParams.get("revision"));
+      const start = Number(url.searchParams.get("start")), mixerId = url.searchParams.get("mixerId");
+      const name = (url.searchParams.get("name") || "WAV clip").trim().slice(0, 120);
+      if (!name || revision !== project.revision || !Number.isSafeInteger(start) || start < 0 || start >= project.end ||
+          !project.mixers.some(item => item.id === mixerId)) throw new Error("Playlist position or FX strip is unavailable");
+      const bytes = await readBody(request, maxResidentWavBytes);
+      const { filename, sample } = await collectResidentWav(residentDirectory, bytes, prepared => {
+        if (prepared.frames * prepared.channels.length > 3 * 1024 * 1024) throw new Error("WAV exceeds the native sample bounds");
+      });
+      const sourceBpm = project.tempo.findLast(item => item.tick <= start).bpm;
+      const sourceLength = Math.max(1, Math.ceil(sample.frames / sample.rate * sourceBpm * project.ppq / 60));
+      const mediaPath = `media/${filename}`, previous = project.media.find(item => item.path === mediaPath);
+      const contentId = previous?.id ?? `media-${sample.sha256}`;
+      const key = randomUUID(), placementId = `audio-${key}`, laneId = `lane-${key}`;
+      const commands = [];
+      if (!previous) commands.push({ type: "media.add", args: { id: contentId, path: mediaPath, sha256: sample.sha256,
+        availability: "available", licence: "user-supplied", provenance: name } });
+      commands.push(
+        { type: "lane.add", args: { id: laneId, name } },
+        { type: "placement.add", args: { id: placementId, laneId, kind: "audio", contentId, start,
+          duration: Math.min(sourceLength, project.end - start), offset: 0, audio: { mixerId, sourceBpm, sourceLength } } },
+      );
+      await releaseTouch();
+      if (native && !native.dead) { nativeStatus = await native.send("pause"); preparedRevision = -1; }
+      const receipt = await app.execute({ projectId: project.id, expectedRevision: revision, key: `import-${key}`,
+        label: "Import Playlist WAV", operation: "edit", commands });
+      try { await persist(); } catch (error) { warning = `Playlist WAV kept in memory: ${error.message}`; }
+      return json(response, 200, { ...receipt, placementId, warning });
+    }
     if (url.pathname === "/api/kick-click" && values.samples && values["kick-curves"]) {
       const project = app.snapshot(), instanceId = url.searchParams.get("instanceId");
       const revision = Number(url.searchParams.get("revision"));
