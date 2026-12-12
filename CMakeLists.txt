@@ -85,3 +85,12 @@ if(FRACTAL_VST3_SDK)
     target_link_options(fractal_vst3_probe PRIVATE -municode)
   endif()
 endif()
+
+# Optional software-only Linux MIDI fixture; never selects or mutates external ports.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  find_package(ALSA QUIET)
+  if(ALSA_FOUND)
+    add_executable(fractal_midi_probe native/midi_probe.cpp)
+    target_link_libraries(fractal_midi_probe PRIVATE ALSA::ALSA Threads::Threads)
+  endif()
+endif()
