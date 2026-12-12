@@ -25,10 +25,23 @@ const mixer = union(
   object({ ...mixerFields, fxChannel: num(1, MAX_FX_CHANNEL, true) }),
   object(mixerFields),
 );
+const numberedRoute = { fxChannel: num(0, MAX_FX_CHANNEL, true), newMixerId: id };
+function numberedMixer(project: Project, number: number, newMixerId: string): string {
+  const numbers = mixerChannelNumbers(project.mixers);
+  const existing = project.mixers.find(strip => numbers.get(strip.id) === number);
+  if (existing) return existing.id;
+  const master = project.mixers.find(strip => strip.kind === "master")!;
+  add(project.mixers, { id: newMixerId, name: `Insert ${number}`, kind: "channel", fxChannel: number, outputId: master.id,
+    gain: 1, pan: 0, mute: false, solo: false, inserts: [], sends: [] });
+  return newMixerId;
+}
 export const commands = {
   "project.rename": define("Rename project", object({ name: str() }), "project", null, (p, a) => { p.name = a.name; }),
   "source.add": define("Add source with explicit mixer assignment", sourceSchema, "project", null, (p, a) => add(p.sources, a)),
   "source.route": define("Route source to an existing mixer", object({ sourceId: id, mixerId: id }), "source", "sourceId", (p, a) => { find(p.sources, a.sourceId).mixerId = a.mixerId; }),
+  "source.fx": define("Route an instrument by FX number, creating the strip if unused", object({ sourceId: id, ...numberedRoute }), "source", "sourceId", (p, a) => {
+    find(p.sources, a.sourceId).mixerId = numberedMixer(p, a.fxChannel, a.newMixerId);
+  }),
   "source.duplicate_sound": define("Duplicate source and its channel/insert state, retaining shared returns; do not duplicate notes", object({
     sourceId: id, newSourceId: id, newMixerId: id, instrumentId: id, insertIds: array(id, 64), sendIds: array(id, 64), connectionIds: array(id),
   }), "source", "sourceId", (p, a) => {
@@ -155,6 +168,11 @@ export const commands = {
     const none = { offset: 0, duration: 0 };
     const fades = "fades" in clip.audio ? clip.audio.fades : { in: none, out: none };
     clip.audio = { ...clip.audio, fades: { ...fades, [a.edge]: a.fade } };
+  }),
+  "audio.fx": define("Route a Playlist WAV by FX number, creating the strip if unused", object({ placementId: id, ...numberedRoute }), "placement", "placementId", (p, a) => {
+    const clip = find(p.placements, a.placementId);
+    if (!("audio" in clip)) fail("UNAVAILABLE", "Audio clip routing is unavailable");
+    clip.audio.mixerId = numberedMixer(p, a.fxChannel, a.newMixerId);
   }),
   "audio.route": define("Route a Playlist audio clip to a mixer strip", object({ placementId: id, mixerId: id }), "placement", "placementId", (p, a) => {
     const clip = find(p.placements, a.placementId);

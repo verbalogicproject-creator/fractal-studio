@@ -24,6 +24,10 @@ export function targetActions(app: Application, target: Entity, expectedRevision
     const scopeMatches = action.target === target.kind;
     let reason = scopeMatches ? "" : "action requires another target kind";
     if (scopeMatches && action.name === "pattern.make_unique" && p.placements.find(c => c.id === target.id)?.kind !== "pattern") reason = "requires a note-pattern placement";
+    if (scopeMatches && ["audio.fx", "audio.route", "audio.fade", "audio.stretch"].includes(action.name)) {
+      const clip = p.placements.find(item => item.id === target.id);
+      if (!clip || !("audio" in clip)) reason = "requires a routed Playlist WAV";
+    }
     if (scopeMatches && action.name === "automation.make_unique" && p.placements.find(c => c.id === target.id)?.kind !== "automation") reason = "requires an automation placement";
     if (scopeMatches && action.name === "mixer.route" && p.mixers.find(m => m.id === target.id)?.kind === "master") reason = "master cannot route onward";
     if (scopeMatches && action.name === "source.duplicate_sound") {

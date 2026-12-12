@@ -9,7 +9,7 @@ import { Face as KickFace } from "../../../instruments-plugins/kick/editor/index
 import { Face as PsyBassFace } from "../../../instruments-plugins/psybass/editor/index.tsx";
 import { Face as ProEqFace } from "../../../instruments-plugins/pro-eq/editor/index.tsx";
 import { createFaceBridge, type FactoryPreset } from "../../../module-sdk/ui/create-bridge.ts";
-import { initialState, toNormalized, type EditorHost, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
+import { initialState, physical, toNormalized, type Parameter, type EditorHost, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import "../../../module-sdk/ui/kit/kit.css";
 import { snapGrid } from "../../packages/engine/music/grid.ts";
 import type { KickClick } from "../../packages/engine/kick-click.ts";
@@ -20,6 +20,7 @@ import { Face as DelayFace } from "../../../instruments-plugins/delay/editor/ind
 import { Face as ProFilterFace } from "../../../instruments-plugins/pro-filter/editor/index.tsx";
 import { Face as Space3dFace } from "../../../instruments-plugins/space3d/editor/index.tsx";
 import { Face as FmFace } from "../../../instruments-plugins/fm/editor/index.tsx";
+import { QuickEditDialog, type QuickEdit } from "./QuickEdit.tsx";
 import { Playlist } from "./Playlist.tsx";
 import { TimeMarks, useTimeMarks, useWidth, type Placement, type TimeRange } from "./Timeline.tsx";
 import { barAt } from "../../packages/engine/musical-grid.ts";
@@ -69,9 +70,11 @@ async function api(path: string, body?: unknown) {
   const result = await response.json(); if (!response.ok) throw new Error(result.message ?? "Request refused"); return result;
 }
 const pitchName = (pitch: number) => `${["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"][pitch % 12]}${Math.floor(pitch / 12) - 1}`;
+type CopiedParameter = { unit: string; min: number; max: number; value: number };
+
 type OpenAutomation = (instance: Module, definition: ModuleDefinition, ids: string[]) => Promise<void>;
 
-function ModuleEditor({ instance, definition, state, refresh, send, problem, openAutomation }: { instance: Module; definition: ModuleDefinition; state: React.RefObject<State>; refresh: () => Promise<void>; send: (commands: Command[], label: string, expected?: number, key?: string) => Promise<void>; problem: (message: string) => void; openAutomation: OpenAutomation }) {
+function ModuleEditor({ instance, definition, state, refresh, send, problem, openAutomation, quickEdit, clipboard }: { instance: Module; definition: ModuleDefinition; state: React.RefObject<State>; refresh: () => Promise<void>; send: (commands: Command[], label: string, expected?: number, key?: string) => Promise<void>; problem: (message: string) => void; openAutomation: OpenAutomation; quickEdit: (edit: QuickEdit) => void; clipboard: React.RefObject<CopiedParameter | undefined> }) {
   const automationRef = useRef(openAutomation);
   automationRef.current = openAutomation;
   const adapter = useMemo(() => {
@@ -139,19 +142,61 @@ function ModuleEditor({ instance, definition, state, refresh, send, problem, ope
     };
     const adapter = createFaceBridge(instance.id, definition, host, problem, undefined, state.current.presets?.[definition.id] ?? []);
     const permitted = (id: string) => definition.parameters.some(spec => spec.id === id && spec.automation && spec.owner !== "host");
+    const editable = (id: string) => definition.parameters.find(spec => spec.id === id && spec.owner !== "host" && spec.direction === "input");
+    function compatible(spec: Parameter) {
+      const copied = clipboard.current;
+      return copied && copied.unit === spec.unit && copied.min === spec.min && copied.max === spec.max
+        && physical(spec, copied.value) === copied.value ? copied : undefined;
+    }
+    async function change(spec: Parameter, value: number, label: string) {
+      const current = state.current.project;
+      const next = physical(spec, value);
+      if (next === adapter.bridge.get(spec.id).base) return;
+      await send([{ type: "instance.parameters", args: { instanceId: instance.id, values: [{ parameterId: spec.id, value: next }] } }],
+        label, current.revision);
+    }
     adapter.bridge.menu = {
       items(id) {
+        const spec = editable(id);
+        if (!spec) return [];
         const pair = definition.editor.xy.find(group => group.parameters.includes(id) && group.parameters.every(permitted));
-        return permitted(id) ? [{ id: "automation", label: "Create or open automation clip" }, ...(pair ? [{ id: pair.id, label: "Create or open paired XY automation" }] : [])] : [];
+        return [
+          ...(permitted(id) ? [{ id: "automation", label: "Create or open automation clip", group: "Automation" },
+            ...(pair ? [{ id: pair.id, label: "Create or open paired XY automation", group: "Automation" }] : [])] : []),
+          { id: "reset-value", label: "Reset to default", group: "Value" },
+          { id: "exact-value", label: "Type exact value…", group: "Value" },
+          { id: "copy-value", label: "Copy value", group: "Value" },
+          { id: "paste-value", label: "Paste value", group: "Value", disabled: !compatible(spec) },
+        ];
       },
       async run(id, action) {
-        const pair = definition.editor.xy.find(group => group.id === action && group.parameters.includes(id));
-        await automationRef.current(instance, definition, pair?.parameters ?? [id]);
+        const spec = editable(id);
+        if (!spec) return false;
+        if (action === "reset-value") await change(spec, spec.default, `Reset ${spec.name}`);
+        else if (action === "copy-value") {
+          clipboard.current = { unit: spec.unit, min: spec.min, max: spec.max, value: adapter.bridge.get(id).base };
+        } else if (action === "paste-value") {
+          const copied = compatible(spec);
+          if (!copied) return { problem: "Copy a value from a control with the same units and range." };
+          await change(spec, copied.value, `Paste ${spec.name}`);
+        } else if (action === "exact-value") {
+          const projectId = state.current.project.id;
+          quickEdit({ kind: "number", title: `Edit ${spec.name}`,
+            label: spec.unit ? `Value (${spec.unit})` : `Value (${spec.min} to ${spec.max})`,
+            value: adapter.bridge.get(id).base, min: spec.min, max: spec.max, step: "any", apply: value => {
+              if (state.current.project.id !== projectId) { problem("The project changed before the value was applied."); return; }
+              void change(spec, value, `Set ${spec.name}`).catch(error => problem(String(error)));
+            },
+          });
+        } else {
+          const pair = definition.editor.xy.find(group => group.id === action && group.parameters.includes(id));
+          await automationRef.current(instance, definition, pair?.parameters ?? [id]);
+        }
         return true;
       },
     };
     return adapter;
-  }, [instance.id, definition.id]);
+  }, [instance.id, definition.id, quickEdit, clipboard]);
   useEffect(() => () => adapter.close(), [adapter]);
   useEffect(() => adapter.refresh(), [state.current.project.revision]);
   const faces = {
@@ -189,6 +234,10 @@ function Composer({ initial }: { initial: State }) {
   const [pianoZoom, setPianoZoom] = useState(1);
   const [pianoRuler, pianoWidth] = useWidth<HTMLDivElement>();
   const [menu, setMenu] = useState<Menu | null>(null);
+  const [quickEdit, setQuickEdit] = useState<QuickEdit>();
+  const parameterClipboard = useRef<CopiedParameter>(undefined);
+  const [focusedMixer, setFocusedMixer] = useState("");
+
   const [sampleMode, setSampleMode] = useState("hit");
   const sampleFile = useRef<HTMLInputElement>(null), kickPresetFile = useRef<HTMLInputElement>(null), kickClickFile = useRef<HTMLInputElement>(null);
   const file = useRef<HTMLInputElement>(null), relink = useRef<HTMLInputElement>(null);
@@ -245,6 +294,7 @@ function Composer({ initial }: { initial: State }) {
     if (state.workspaceActor !== "mcp") return;
     const { context } = state;
     setSelectionRange(context.range.end > context.range.start ? context.range : undefined);
+    if (context.focus === "mixer") setFocusedMixer(context.selection.find(item => item.kind === "mixer" && item.available)?.id ?? "");
     const chosen = context.selection.find(item => item.available);
     if (chosen?.kind === "placement") {
       const placed = p.placements.find(item => item.id === chosen.id);
@@ -268,17 +318,35 @@ function Composer({ initial }: { initial: State }) {
   const fxNumbers = useMemo(() => mixerChannelNumbers(p.mixers), [p.mixers]);
   const editorNumber = editorMixer === undefined ? undefined : fxNumbers.get(editorMixer);
   async function routeInstrument(instrument: Project["sources"][number], number: number) {
-    const target = p.mixers.find(item => fxNumbers.get(item.id) === number);
-    if (target?.id === instrument.mixerId) return;
-    const mixerId = target?.id ?? uid("mix");
-    const edits: Command[] = [];
-    if (!target) {
-      const master = p.mixers.find(item => item.kind === "master")!;
-      edits.push({ type: "mixer.add", args: { id: mixerId, name: `Insert ${number}`, kind: "channel",
-        fxChannel: number, outputId: master.id, gain: 1, pan: 0, mute: false, solo: false, inserts: [], sends: [] } });
-    }
-    edits.push({ type: "source.route", args: { sourceId: instrument.id, mixerId } });
-    await send(edits, `Route ${instrument.name} to FX ${String(number).padStart(2, "0")}`, p.revision);
+    if (fxNumbers.get(instrument.mixerId) === number) return;
+    await send([{ type: "source.fx", args: { sourceId: instrument.id, fxChannel: number, newMixerId: uid("mix") } }],
+      `Route ${instrument.name} to FX ${String(number).padStart(2, "0")}`, p.revision);
+  }
+  function showMixer(mixerId: string) {
+    if (!p.mixers.some(item => item.id === mixerId)) return;
+    setFocusedMixer(mixerId);
+    desktop.open("mixer");
+    publishWorkspace([{ kind: "mixer", id: mixerId }], "mixer", selectionRange);
+  }
+  function askFx(title: string, mixerId: string, apply: (number: number) => void) {
+    setQuickEdit({ kind: "number", title, label: "FX channel (0 is Master)",
+      value: fxNumbers.get(mixerId) ?? 0, min: 0, max: MAX_FX_CHANNEL, step: 1, apply });
+  }
+  function routeAudio(clip: Placement) {
+    if (!("audio" in clip)) return;
+    const initial = fxNumbers.get(clip.audio.mixerId);
+    askFx("Route audio clip", clip.audio.mixerId, number => {
+      if (number !== initial) invoke(() => send([{ type: "audio.fx", args: {
+        placementId: clip.id, fxChannel: number, newMixerId: uid("mix"),
+      } }], `Route clip to FX ${String(number).padStart(2, "0")}`, p.revision));
+    });
+  }
+  function playPlaylist(tick: number, end?: number) {
+    invoke(async () => {
+      await api("transport", end === undefined ? { action: "play", tick } : { action: "loop", tick, end });
+      await refresh();
+      setNotice(end === undefined ? "Playing from Playlist position." : "Looping the Playlist range.");
+    });
   }
   async function importAudio(file: File, start: number, mixerId: string) {
     const query = new URLSearchParams({ name: file.name.replace(/\.wav$/i, ""), start: String(start), mixerId, revision: String(p.revision) });
@@ -289,9 +357,9 @@ function Composer({ initial }: { initial: State }) {
     setPlaylistId(result.placementId);
     setNotice(result.warning || "Playlist WAV ready.");
   }
-  function selectPlacement(item: Placement) {
+  function selectPlacement(item: Placement, range = selectionRange) {
     setPlaylistId(item.id);
-    publishWorkspace([{ kind: "placement", id: item.id }], "playlist", selectionRange);
+    publishWorkspace([{ kind: "placement", id: item.id }], "playlist", range);
     if (item.kind === "pattern") { setClip(item.id); setNote(""); }
     if (item.kind === "automation") setAutomation(item.id);
   }
@@ -509,6 +577,8 @@ function Composer({ initial }: { initial: State }) {
             const section = range && p.sections.find(item => item.start === range.start && item.start + item.duration === range.end);
             publishWorkspace(section ? [{ kind: "section", id: section.id }] : [], "playlist", range);
           }} select={selectPlacement} open={openPlacement} busy={busy}
+          setQuickEdit={setQuickEdit} playback={playPlaylist} exportRange={range => invoke(() => exportWav(range))}
+          showMixer={showMixer} routeAudio={routeAudio}
           stretchAvailable={state.stretch} importAudio={state.samples ? (file, start, mixerId) => invoke(() => importAudio(file, start, mixerId)) : undefined}
           submit={(edits, label) => invoke(() => send(edits, label))} menu={menuHandlers} playTick={playTick ?? 0} playing={playTick !== undefined}/>
       </DesktopWindow>
@@ -537,7 +607,8 @@ function Composer({ initial }: { initial: State }) {
         {p.sources.map(s => <div className="rack-row" key={s.id}><button className={`rack-source ${source?.id === s.id ? "active" : ""}`} {...menuHandlers(s.name, [
         { label: "Open instrument", run: () => { setSource(s.id); setNote(""); setEditor(s.instrument.id); } },
         { label: "Open piano roll", run: () => openNotes(s.id) },
-        { label: "Show mixer", run: () => desktop.open("mixer") },
+        { label: "Open assigned FX strip", run: () => showMixer(s.mixerId) },
+        { label: "Route to FX…", disabled: busy, run: () => askFx(`Route ${s.name}`, s.mixerId, channel => invoke(() => routeInstrument(s, channel))) },
       ])} onClick={() => { setSource(s.id); setNote(""); setEditor(s.instrument.id); publishWorkspace([{ kind: "source", id: s.id }], "rack", selectionRange); }}>{s.name}</button><div className="step-grid">{Array.from({ length: 16 }, (_, step) => <button key={step} disabled={busy} className={`step ${pattern?.notes.some(n => n.sourceId === s.id && n.start === step * 240) ? "on" : ""}`} aria-label={`${s.name} step ${step + 1}`} onClick={() => toggleStep(s.id, step)}>{step + 1}</button>)}</div></div>)}<p className="browser-note">Notes are real application data. Pattern repeats share their notes until Make unique.</p></div></DesktopWindow>
       <DesktopWindow id="piano" onInteraction={observe} subtitle={pattern?.name}><div className="composer-piano">
         <div className="timeline-tools"><select aria-label="Piano roll source" value={source?.id} onChange={e => { setSource(e.target.value); setNote(""); }}>{p.sources.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
@@ -559,8 +630,8 @@ function Composer({ initial }: { initial: State }) {
       ])} className={selected?.id === n.id ? "selected" : ""} style={{ left: `${n.start / pattern.length * 100}%`, width: `${n.duration / pattern.length * 100}%` }} onClick={() => { setNote(n.id); publishWorkspace([{ kind: "note", id: n.id }], "piano", selectionRange); }}>{pitchName(n.pitch)}</button>)}</div></div>)}</div></div>{selected && <NoteFields key={`${selected.id}:${p.revision}`} note={selected} disabled={busy} commit={note => invoke(() => send([{ type: "note.edit", args: { noteId: selected.id, start: note.start, duration: note.duration, pitch: note.pitch, velocity: note.velocity } }], "Edit note"))} remove={() => invoke(() => send([{ type: "note.remove", args: { noteId: selected.id } }], "Delete note"))}/>}</div></DesktopWindow>
       <DesktopWindow id="mixer" onInteraction={observe} subtitle="Channels, groups and returns">
         <MixerPanel project={p} definitions={state.definitions} busy={busy} edit={setEditor}
-          focus={id => publishWorkspace([{ kind: "mixer", id }], "mixer", selectionRange)}
-          selectedId={state.workspaceActor === "mcp" ? state.context.selection.find(item => item.kind === "mixer" && item.available)?.id : undefined}
+          focus={id => { setFocusedMixer(id); publishWorkspace([{ kind: "mixer", id }], "mixer", selectionRange); }}
+          selectedId={focusedMixer}
           submit={(edits, label) => invoke(() => send(edits, label))}/>
       </DesktopWindow>
       <DesktopWindow id="automation" onInteraction={observe} subtitle={automation?.name}><div className="composer-automation">
@@ -644,7 +715,8 @@ function Composer({ initial }: { initial: State }) {
               commit(Math.max(spec.min, Math.min(spec.max, spec.min + Math.round((raw - spec.min) / spec.step) * spec.step)));
             }}/></label>;
         })}</div>
-      </section> : state.kickCurves && editor.moduleId === "studio.synth.kick" ? <details><summary>Classic controls and output shaping</summary>{(editor.state as { kickCurves?: KickCurves }).kickCurves && <p>Pitch and Amp curves control tuning and envelope. Click, drive, clipping and level remain available below.</p>}{<ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice} openAutomation={openAutomation}/>}</details> : <ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice} openAutomation={openAutomation}/>}</div></div>}
+      </section> : state.kickCurves && editor.moduleId === "studio.synth.kick" ? <details><summary>Classic controls and output shaping</summary>{(editor.state as { kickCurves?: KickCurves }).kickCurves && <p>Pitch and Amp curves control tuning and envelope. Click, drive, clipping and level remain available below.</p>}{<ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice} openAutomation={openAutomation} quickEdit={setQuickEdit} clipboard={parameterClipboard}/>}</details> : <ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice} openAutomation={openAutomation} quickEdit={setQuickEdit} clipboard={parameterClipboard}/>}</div></div>}
+    {quickEdit && <QuickEditDialog edit={quickEdit} close={() => setQuickEdit(undefined)}/>}
     {menu && <CompositionMenu menu={menu} close={(restoreFocus = true) => { setMenu(null); if (restoreFocus) menu.anchor.focus(); }} />}
     <footer className="bottom-status"><span role="status">{state.warning || notice}</span><span>Native 48 kHz</span></footer>
   </div>;

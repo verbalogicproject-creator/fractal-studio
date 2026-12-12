@@ -6,6 +6,8 @@ import { frameAtTick } from "../../packages/engine/automation.ts";
 import { beyondSlop } from "../../packages/engine/music/grid.ts";
 import { TimeMarks, automationPaths, curveColors, useTimeMarks, useWidth, type Placement, type TimeRange } from "./Timeline.tsx";
 
+import type { QuickEdit } from "./QuickEdit.tsx";
+
 type Action = { label: string; run: () => void; disabled?: boolean };
 type Menu = (title: string, actions: Action[]) => React.HTMLAttributes<HTMLElement>;
 type Drag = { clip: Placement; mode: "move" | "left" | "right"; x: number; width: number; active: boolean };
@@ -64,12 +66,17 @@ function ClipPreview({ project, clip, peaks }: { project: Project; clip: Placeme
   </svg>;
 }
 
-export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing, importAudio, stretchAvailable }: {
+export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing, importAudio, stretchAvailable, setQuickEdit, playback, exportRange, showMixer, routeAudio }: {
   project: Project; chosenId?: string; range?: TimeRange; busy: boolean;
-  onRange: (range?: TimeRange) => void; select: (clip: Placement) => void; open: (clip: Placement) => void;
+  onRange: (range?: TimeRange) => void; select: (clip: Placement, range?: TimeRange) => void; open: (clip: Placement) => void;
   submit: (commands: Command[], label: string) => void; menu: Menu; playTick: number; playing: boolean;
   importAudio?: (file: File, start: number, mixerId: string) => void;
   stretchAvailable?: boolean;
+  setQuickEdit: (edit: QuickEdit) => void;
+  playback: (tick: number, end?: number) => void;
+  exportRange: (range: TimeRange) => void;
+  showMixer: (id: string) => void;
+  routeAudio: (clip: Placement) => void;
 }) {
   const [zoom, setZoom] = useState(1), [snap, setSnap] = useState(1), [draft, setDraft] = useState<Placement>();
   const [importMixer, setImportMixer] = useState("");
@@ -135,6 +142,44 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
   const canExtend = frameAtTick(tempo, nextEnd) <= 48000 * (30 * 60 - 10);
   function updateTimeline(end: number, nextSections: Project["sections"], label: string) {
     submit([{ type: "timeline.set", args: { tempo, meter, sections: nextSections, loop, end } }], label);
+  }
+  function span(item: { start: number; duration: number }): TimeRange {
+    return { start: item.start, end: item.start + item.duration };
+  }
+  function rangeActions(target: TimeRange, label: string, choose: () => void, exportLabel = label): Action[] {
+    const { start, end } = target;
+    const canLoop = frameAtTick(tempo, end) - frameAtTick(tempo, start) >= 256;
+    return [
+      { label: `Loop ${label}`, disabled: busy || !canLoop, run: () => { choose(); playback(start, end); } },
+      { label: `Export ${exportLabel}`, disabled: busy, run: () => { choose(); exportRange(target); } },
+    ];
+  }
+  function rulerMenu(tick: number) {
+    const { start, end } = barAt(meter, tick);
+    const bar = { start, end: Math.min(end, project.end) };
+    const target = range ?? bar;
+    return menu("Playlist ruler", [
+      { label: "Play from here", disabled: busy, run: () => playback(tick) },
+      { label: "Select bar here", run: () => onRange(bar) },
+      ...rangeActions(target, range ? "selected bars" : "bar here", () => onRange(target)),
+    ]);
+  }
+  function sectionMenu(section: Project["sections"][number]) {
+    const target = span(section);
+    const update = (change: Partial<typeof section>, label: string) => updateTimeline(project.end,
+      sections.map(item => item.id === section.id ? { ...item, ...change } : item).sort((a, b) => a.start - b.start), label);
+    return menu(section.name, [
+      { label: "Select section", run: () => onRange(target) },
+      ...rangeActions(target, "section", () => onRange(target)),
+      { label: "Rename section…", disabled: busy, run: () => setQuickEdit({
+        kind: "text", title: "Rename section", label: "Section name", value: section.name, maxLength: 64,
+        apply: name => { if (name !== section.name) update({ name }, "Rename section"); },
+      }) },
+      { label: "Resize section to selection", disabled: busy || !range || (range.start === target.start && range.end === target.end),
+        run: () => { if (range) update({ start: range.start, duration: range.end - range.start }, "Resize section"); } },
+      { label: "Remove section", disabled: busy, run: () =>
+        updateTimeline(project.end, sections.filter(item => item.id !== section.id), "Remove section") },
+    ]);
   }
   function addSection() {
     const name = sectionName.trim();
@@ -273,9 +318,17 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
             }}
             onPointerUp={() => { rangeDrag.current = null; }}
             onPointerCancel={() => { if (rangeDrag.current) onRange(rangeDrag.current.previous); rangeDrag.current = null; }}
+            onContextMenu={event => {
+              const tick = tickAt(event.clientX, event.currentTarget.getBoundingClientRect());
+              const snapped = snap ? snapTick(meter, tick, snap) : tick;
+              rulerMenu(Math.min(project.end - 1, snapped)).onContextMenu?.(event);
+            }}
             onKeyDown={event => {
               if (event.key === "Escape") { onRange(); return; }
-              if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+              if (!["ArrowLeft", "ArrowRight"].includes(event.key)) {
+                rulerMenu(range?.start ?? selected?.start ?? 0).onKeyDown?.(event);
+                return;
+              }
               event.preventDefault();
               const here = range?.start ?? selected?.start ?? 0;
               const current = barAt(project.meter, here);
@@ -294,8 +347,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
               className="arrangement-section" style={{ left: position(section.start), width: position(section.duration) }}
               aria-pressed={range?.start === section.start && range.end === section.start + section.duration}
               onClick={() => onRange({ start: section.start, end: section.start + section.duration })}
-              {...menu(section.name, [{ label: "Remove section", disabled: busy, run: () =>
-                updateTimeline(project.end, sections.filter(item => item.id !== section.id), "Remove section") }])}>{section.name}</button>)}
+              {...sectionMenu(section)}>{section.name}</button>)}
           </div>
         </div>}
         {lanePlacements.map(lane => <div className="arrangement-row" key={lane.id}>
@@ -306,7 +358,16 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
             {lane.clips.map(({ clip, row }) => {
               const shown = draft?.id === clip.id ? draft : clip, name = nameOf(clip);
               const active = chosenId === clip.id;
+              const target = span(clip);
+              const choose = () => { onRange(target); select(clip, target); };
+              const mixerId = "audio" in clip ? clip.audio.mixerId : undefined;
               const handlersAt = (split: number) => menu(name, [
+                  { label: "Select clip range", run: choose },
+                  ...rangeActions(target, "clip", choose, "clip range"),
+                  ...(mixerId ? [
+                    { label: "Open FX strip", run: () => showMixer(mixerId) },
+                    { label: "Route to FX…", disabled: busy, run: () => routeAudio(clip) },
+                  ] : []),
                   ...(clip.kind === "audio" ? [{ label: "Split here", run: () => splitAudio(clip, split),
                     disabled: busy || split <= clip.start || split >= clip.start + clip.duration }] : []),
                   { label: clip.kind === "automation" ? "Open automation" : "Open piano roll", run: () => open(clip), disabled: clip.kind === "audio" },

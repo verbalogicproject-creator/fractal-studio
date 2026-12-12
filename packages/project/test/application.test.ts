@@ -130,8 +130,7 @@ test("explicit FX numbers preserve legacy strips across routing, undo and replay
   await assert.rejects(app.execute(envelope(app, "occupiedFX", [{ type: "mixer.add", args: { ...slot, fxChannel: 1 } }])),
     { code: "CONFLICT" });
   await app.execute(envelope(app, "routeFX63", [
-    { type: "mixer.add", args: slot },
-    { type: "source.route", args: { sourceId: "bass", mixerId: slot.id } },
+    { type: "source.fx", args: { sourceId: "bass", fxChannel: 63, newMixerId: slot.id } },
   ]));
   assert.equal(app.snapshot().sources[0].mixerId, slot.id);
   const numbers = mixerChannelNumbers(app.snapshot().mixers);
@@ -144,4 +143,9 @@ test("explicit FX numbers preserve legacy strips across routing, undo and replay
   const journal = app.journal(), rebuilt = (await replay(journal.base, journal.envelopes)).snapshot();
   assert.equal(mixerChannelNumbers(rebuilt.mixers).get(slot.id), 63);
   assert.equal(rebuilt.sources[0].mixerId, slot.id);
+  await app.execute(envelope(app, "routeMaster", [
+    { type: "source.fx", args: { sourceId: "bass", fxChannel: 0, newMixerId: "unused" } },
+  ]));
+  assert.equal(app.snapshot().sources[0].mixerId, "master");
+  assert.equal(app.snapshot().mixers.length, earlier.size + 1);
 });

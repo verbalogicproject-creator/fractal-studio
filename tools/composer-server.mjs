@@ -473,6 +473,11 @@ function composerTools() {
   const current = () => app.snapshot();
   const range = object({ start: tick, end: tick });
   const expectation = { projectId: id, expectedRevision: num(0, Number.MAX_SAFE_INTEGER, true) };
+  async function liveExport(input) {
+    const project = current(), result = await exportWav(input);
+    return { ...result, projectId: project.id, revision: project.revision, path: resolve(data, basename(result.url)),
+      url: `${origin}${result.url}` };
+  }
   const tool = (name, description, schema, run, readOnly = false) => ({ name: `fractal.live.${name}`, description, schema, run, readOnly });
   const session = () => {
     const project = current(), numbers = mixerChannelNumbers(project.mixers);
@@ -510,6 +515,25 @@ function composerTools() {
       object({ action: choice("play", "seek"), tick }),
       object({ action: choice("loop"), tick, end: tick }),
     ), transport),
+    tool("clip", "Select a Playlist clip's exact range, loop it, export it, or open an audio clip's assigned FX strip.",
+      object({ ...expectation, placementId: id, action: choice("select", "loop", "export", "open_fx") }), async input => {
+        const p = current();
+        if (p.id !== input.projectId || p.revision !== input.expectedRevision) throw new Error("Refresh the active Composer revision");
+        const clip = p.placements.find(item => item.id === input.placementId);
+        if (!clip) throw new Error("Playlist clip is unavailable");
+        const { projectId, expectedRevision } = input;
+        const range = { start: clip.start, end: clip.start + clip.duration };
+        if (input.action === "open_fx") {
+          if (!clip.audio) throw new Error("This clip has no assigned FX strip");
+          return setWorkspace({ projectId, expectedRevision, selected: [{ kind: "mixer", id: clip.audio.mixerId }],
+            focus: "mixer", range: context.read().range }, "mcp");
+        }
+        const selection = setWorkspace({ projectId, expectedRevision, selected: [{ kind: "placement", id: clip.id }],
+          focus: "playlist", range }, "mcp");
+        if (input.action === "loop") return transport({ action: "loop", tick: range.start, end: range.end });
+        if (input.action === "export") return liveExport({ range });
+        return selection;
+      }),
     tool("export", "Export a native WAV in the project folder. Omit range for full song or use the current GUI selection.", union(
       object({}), object({ range }), object({ selected: bool }),
     ), async input => {
@@ -518,9 +542,7 @@ function composerTools() {
         if (!input.selected || selection.end <= selection.start) throw new Error("Select a nonempty range to export");
         input = { range: selection };
       }
-      const project = current(), result = await exportWav(input);
-      return { ...result, projectId: project.id, revision: project.revision, path: resolve(data, basename(result.url)),
-        url: `${origin}${result.url}` };
+      return liveExport(input);
     }),
     tool("preset.load", "Apply a factory preset to an exact module instance as one undoable edit.", object({
       ...expectation, key: id, instanceId: id, presetId: id,

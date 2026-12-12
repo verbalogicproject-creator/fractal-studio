@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { initialState, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import type { Command } from "../../packages/project/src/commands.ts";
 import { MAX_FX_CHANNEL, mixerChannelNumbers, type Project } from "../../packages/project/src/model.ts";
@@ -22,7 +22,9 @@ export function MixerPanel({ project, definitions, busy, submit, edit, focus, se
   focus?: (id: string) => void; selectedId?: string;
 }) {
   const [selected, select] = useState(project.mixers[1]?.id ?? "master");
+  const activeStrip = useRef<HTMLDivElement>(null);
   useEffect(() => { if (selectedId) select(selectedId); }, [selectedId]);
+  useEffect(() => { activeStrip.current?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [selected]);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<"group" | "return">("return");
   const mixer = project.mixers.find(item => item.id === selected) ?? project.mixers[0];
@@ -70,7 +72,7 @@ export function MixerPanel({ project, definitions, busy, submit, edit, focus, se
       <button disabled={busy || project.mixers.length > MAX_FX_CHANNEL}>Add bus</button>
     </form>
     <div className="routing-strips" aria-label="Mixer channels">
-      {strips.map(item => <div key={item.id} className={`routing-strip routing-${item.kind}${mixer.id === item.id ? " active" : ""}`}>
+      {strips.map(item => <div key={item.id} ref={item.id === mixer.id ? activeStrip : undefined} className={`routing-strip routing-${item.kind}${mixer.id === item.id ? " active" : ""}`}>
         <span className="routing-number">{String(numbers.get(item.id)).padStart(2, "0")}</span>
         <button aria-pressed={item.id === mixer.id} onClick={() => { select(item.id); focus?.(item.id); }}>{item.name}</button>
         <small>{stripRole[item.kind]}</small>
