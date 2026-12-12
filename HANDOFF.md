@@ -1,3 +1,9 @@
+# A18 — Playable Linux milestone authorized
+
+Minimal maintained tools, then early native/workspace integration; see shared
+plans/playable-prototype.md and current-state. Full catalogue/WT follows; all final
+gates retained. Existing candidates are not newly admitted.
+
 # Phase3 SDK/native/editor increment
 
 First Pro EQ/Psy Bass candidates build/render independently and their ORIGINAL
