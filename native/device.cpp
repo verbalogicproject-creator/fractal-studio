@@ -36,7 +36,7 @@ struct Data {
   int rate;
   Data(int r,int seconds):graph(r,fractal::referenceEvents(r,40)),capture(std::size_t(r)*(seconds+2)*2),rate(r){}
 };
-void callback(ma_device* d,void* output,const void* input,ma_uint32 n){
+void callback(ma_device* d,void* output,const void* input,ma_uint32 n) FRACTAL_REALTIME {
   auto& s=*static_cast<Data*>(d->pUserData);auto start=std::chrono::steady_clock::now();
   if(output)s.graph.process(static_cast<float*>(output),n);
   if(input){auto size=std::min<std::uint64_t>(n*2,s.capture.size()-s.captured);const float* in=static_cast<const float*>(input);std::copy_n(in,size,s.capture.data()+s.captured);s.captured+=size;s.overflow+=n*2-size;}
