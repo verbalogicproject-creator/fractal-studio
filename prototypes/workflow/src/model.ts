@@ -3,7 +3,9 @@ export type Source = { id: string; name: string; color: string; route: string; c
 export type Pattern = { id: string; name: string; parts: Record<string, number[]> };
 export type Clip = { id: string; pattern: string; start: number; length: number };
 export type Point = { beat: number; x: number; y: number };
-export type Document = { revision: number; sources: Source[]; patterns: Pattern[]; clips: Clip[]; fx: Record<string, string[]>; takes: { id: string; target: string; points: Point[] }[] };
+export type Effect = { id: string; name: string };
+export type Take = { id: string; target: string; source: string; start: number; length: number; points: Point[] };
+export type Document = { revision: number; sources: Source[]; patterns: Pattern[]; clips: Clip[]; fx: Record<string, Effect[]>; takes: Take[] };
 export type Reference = { repository: 'daw'; path: string; symbol: string };
 export type Control = { id: string; label: string; role: string; target: string; capability: string; description: string; references: Reference[] };
 export type Interaction = { sequence: number; at: string; control: Control; status: 'committed' | 'observed' | 'cancelled' | 'failed'; before?: unknown; after?: unknown; transaction?: string; revision: number; origin: 'human'; error?: string };
@@ -13,7 +15,7 @@ export const capabilities = Object.freeze({
   'document.undo': 'write', 'document.pattern.unique': 'write', 'document.clip.repeat': 'write',
   'document.clip.move': 'write', 'document.step.toggle': 'write', 'document.source.route': 'write',
   'document.source.duplicate': 'write', 'document.fx.move': 'write', 'document.param.set': 'write',
-  'document.automation.take': 'write',
+  'document.automation.take': 'write', 'document.automation.move': 'write', 'document.automation.duplicate': 'write', 'document.automation.point': 'write',
 });
 export const controls = new Map<string, Control>();
 export function describe(id: string, label: string, target: string, capability: string, role = 'button'): Control {
@@ -41,7 +43,7 @@ export function initialDocument(): Document {
   ], clips: [
     { id: 'clip-1', pattern: 'drums', start: 0, length: 4 }, { id: 'clip-2', pattern: 'drums', start: 4, length: 4 },
     { id: 'clip-3', pattern: 'bass', start: 0, length: 4 }, { id: 'clip-4', pattern: 'bass', start: 4, length: 4 },
-  ], fx: { '1': ['EQ', 'Drive'], '2': ['EQ'], '3': ['EQ', 'Reverb'], '4': ['EQ', 'Flanger', 'Compressor'] }, takes: [] };
+  ], fx: Object.fromEntries(Object.entries({ '1': ['EQ', 'Drive'], '2': ['EQ'], '3': ['EQ', 'Reverb'], '4': ['EQ', 'Flanger', 'Compressor'] }).map(([route, names]) => [route, names.map((name, i) => ({ id: `${route}-fx-${i + 1}`, name }))])), takes: [] };
 }
 export type Command =
   | { type: 'pattern.unique'; clip: string }
@@ -52,7 +54,10 @@ export type Command =
   | { type: 'source.duplicate'; source: string }
   | { type: 'fx.move'; route: string; index: number; delta: number }
   | { type: 'param.set'; source: string; value: number }
-  | { type: 'automation.take'; source: string; points: Point[] };
+  | { type: 'automation.take'; source: string; effect: string; start: number; points: Point[] }
+  | { type: 'automation.move'; take: string; start: number }
+  | { type: 'automation.duplicate'; take: string }
+  | { type: 'automation.point'; take: string; index: number; axis: 'x' | 'y'; value: number };
 function requireFound<T>(value: T | undefined, description: string): T { if (!value) throw new Error(`Missing ${description}`); return value; }
 function nextId(prefix: string, existing: string[]) { let n = 1; while (existing.includes(`${prefix}-${n}`)) n++; return `${prefix}-${n}`; }
 function edit(d: Document, c: Command) {
@@ -80,7 +85,7 @@ function edit(d: Document, c: Command) {
   } else if (c.type === 'source.duplicate') {
     const source = requireFound(d.sources.find(x => x.id === c.source), 'source');
     const copy = { ...source, id: nextId(`${source.id}-copy`, d.sources.map(x => x.id)), name: `${source.name} copy` };
-    copy.route = nextId('bus', Object.keys(d.fx)); d.fx[copy.route] = [...d.fx[source.route]]; d.sources.push(copy);
+    copy.route = nextId('bus', Object.keys(d.fx)); d.fx[copy.route] = d.fx[source.route].map((fx, i) => ({ ...fx, id: `${copy.route}-fx-${i + 1}` })); d.sources.push(copy);
   } else if (c.type === 'fx.move') {
     const chain = requireFound(d.fx[c.route], 'chain'), to = c.index + c.delta;
     if (!chain[c.index] || to < 0 || to >= chain.length) throw new Error('Effect is already at the chain boundary');
@@ -88,10 +93,24 @@ function edit(d: Document, c: Command) {
   } else if (c.type === 'param.set') {
     if (!Number.isFinite(c.value) || c.value < 100 || c.value > 8000) throw new Error('Cutoff must be100–8000Hz');
     requireFound(d.sources.find(x => x.id === c.source), 'source').cutoff = c.value;
-  } else {
-    requireFound(d.sources.find(x => x.id === c.source), 'source');
+  } else if (c.type === 'automation.take') {
+    const source = requireFound(d.sources.find(x => x.id === c.source), 'source');
+    const effect = requireFound(d.fx[source.route].find(x => x.id === c.effect && x.name === 'Flanger'), 'XY effect instance');
     if (!c.points.length || c.points.length > 4096 || c.points.some((p,i) => !Number.isFinite(p.beat) || p.beat < 0 || (i > 0 && p.beat < c.points[i-1].beat) || !Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1)) throw new Error('Invalid paired XY performance');
-    d.takes.push({ id: nextId('take', d.takes.map(x => x.id)), target: c.source, points: structuredClone(c.points) });
+    const length = Math.max(1, Math.ceil(c.points.at(-1)!.beat / 4));
+    if (!Number.isInteger(c.start) || c.start < 0 || c.start + length > 16) throw new Error('Take exceeds the16-bar prototype arrangement');
+    d.takes.push({ id: nextId('take', d.takes.map(x => x.id)), target: effect.id, source: c.source, start: c.start, length, points: structuredClone(c.points) });
+  } else {
+    const take = requireFound(d.takes.find(x => x.id === c.take), 'automation take');
+    if (c.type === 'automation.point') {
+      if (!Number.isInteger(c.index) || !take.points[c.index] || !['x', 'y'].includes(c.axis) || !Number.isFinite(c.value) || c.value < 0 || c.value > 1) throw new Error('Invalid XY point edit');
+      take.points[c.index][c.axis] = c.value;
+    } else {
+      const start = c.type === 'automation.move' ? c.start : take.start + take.length;
+      if (!Number.isInteger(start) || start < 0 || start + take.length > 16) throw new Error('Automation clip exceeds the16-bar arrangement');
+      if (c.type === 'automation.move') take.start = start;
+      else d.takes.push({ ...structuredClone(take), id: nextId('take', d.takes.map(x => x.id)), start });
+    }
   }
 }
 export class Store {
@@ -121,4 +140,10 @@ export class Store {
   context(afterSequence = 0) {
     return { simulated: true, revision: this.document.revision, lastSequence: this.sequence, droppedThrough: Math.max(0, this.sequence - 8), interactions: this.history.filter(x => x.sequence > afterSequence) };
   }
+}
+
+export function xyBinding(document: Document, sourceId: string) {
+  const source = document.sources.find(s => s.id === sourceId);
+  const effect = source && document.fx[source.route]?.find(fx => fx.name === 'Flanger');
+  return source && effect ? { source: source.id, route: source.route, effect: effect.id, parameters: ['x', 'y'] as const } : undefined;
 }

@@ -291,3 +291,7 @@ dl.metadata dd { margin: 0; font-family: var(--mono); color: var(--text); word-b
 @media (max-width: 560px) { .xy-layout { grid-template-columns: minmax(0,1fr); } .xy-pad { max-width: 280px; } }
 
 .movement-row .clip-lane > .muted { grid-column: 1 / -1; padding: 8px; }
+
+.automation-edit { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.automation-edit label { display: flex; flex-wrap: wrap; }
+.automation-edit input { flex: 1; min-width: 160px; }

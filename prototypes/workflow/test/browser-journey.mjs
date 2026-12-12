@@ -14,7 +14,7 @@ const errors=[]; page.on('pageerror', e => errors.push(e.message));
 const requests=[];page.on('request',r=>requests.push(r.url()));
 await page.goto('http://127.0.0.1:5186/');
 await page.getByRole('heading',{name:'Build the groove. Shape the movement.'}).waitFor();
-const coverage=await page.locator('button,input,select,summary,[tabindex="0"]').evaluateAll(nodes => nodes.filter(n=>!n.closest('[data-control-id]')).map(n=>n.outerHTML));
+const coverage=await page.locator('button,input,select,summary,[tabindex="0"]').evaluateAll(nodes => nodes.filter(n=>!n.hasAttribute('data-control-id')).map(n=>n.outerHTML));
 assert.deepEqual(coverage,[]);
 const ids=await page.locator('[data-control-id]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('data-control-id')));assert.equal(new Set(ids).size,ids.length);
 await page.screenshot({path:out+'desktop-before.png',fullPage:true});
@@ -46,8 +46,21 @@ await page.mouse.move(box.x+box.width*.2,box.y+box.height*.8);await page.mouse.d
 await page.mouse.move(box.x+box.width*.8,box.y+box.height*.2,{steps:12});await page.mouse.up();
 await page.getByRole('button',{name:'Stop XY capture',exact:true}).click();
 assert.match(await page.locator('.xy-section').textContent(),/1 take\(s\)/);
+assert.match(await page.locator('.automation-edit').textContent(),/FX 4-fx-2/);
 await page.getByRole('button',{name:'Preview recorded movement',exact:true}).click();
 await page.getByRole('button',{name:'Preview recorded movement',exact:true}).waitFor();
+await page.getByRole('button',{name:'Duplicate automation independently',exact:true}).click();
+await page.getByRole('button',{name:'Select automation take-2',exact:true}).click();
+const firstNoteClass=await page.getByRole('button',{name:'Psy Bass step 1',exact:true}).getAttribute('class');
+await page.getByLabel('Recorded X value',{exact:true}).focus();
+const originalX=Number(await page.getByLabel('Recorded X value',{exact:true}).inputValue());
+await page.keyboard.press('ArrowRight');
+await page.waitForFunction(x=>Math.abs(Number(document.querySelector('[aria-label="Recorded X value"]').value)-x)>.005,originalX);
+await page.getByRole('button',{name:'Move automation right one bar',exact:true}).click();
+assert.match(await page.locator('.automation-edit').textContent(),/bar 3/);
+await page.getByRole('button',{name:'Select automation take-1',exact:true}).click();
+assert.equal(Number(await page.getByLabel('Recorded X value',{exact:true}).inputValue()),originalX);
+assert.equal(await page.getByRole('button',{name:'Psy Bass step 1',exact:true}).getAttribute('class'),firstNoteClass);
 await page.getByLabel('Psy Bass cutoff',{exact:true}).focus();
 await page.keyboard.press('ArrowRight');assert.equal(await page.getByLabel('Psy Bass cutoff',{exact:true}).inputValue(),'1000');
 await page.keyboard.press('ArrowRight');assert.equal(await page.getByLabel('Psy Bass cutoff',{exact:true}).inputValue(),'1100');
@@ -68,6 +81,6 @@ for(const width of [1440,1100,760,390]){
  assert.equal(overflow,false,`Page overflow at${width}`);
 }
 assert.deepEqual(errors,[]);assert.equal(requests.some(u=>!u.startsWith('http://127.0.0.1:5186/')),false);
-const report={passed:true,kind:'workflow-prototype-browser-journey',at:new Date().toISOString(),sourceRevision:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),sourceDirty:execFileSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).trim(),checks:['semantic coverage and unique rendered IDs','independent notes preserve original','ordered effect model','shared mixer routing','XY cancellation rollback, capture and visual replay','keyboard cutoff and focus','actual musical undo','explicit sound/FX duplication','eight-entry history','no external network requests','no page errors'],recentCount,sizes,errors,screenshots:out};
+const report={passed:true,kind:'workflow-prototype-browser-journey',at:new Date().toISOString(),sourceRevision:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),sourceDirty:execFileSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).trim(),checks:['semantic coverage and unique rendered IDs','independent notes preserve original','ordered effect model','shared mixer routing','XY cancellation rollback, exact FX instance capture, independent clip/point editing and visual replay','keyboard cutoff and focus','actual musical undo','explicit sound/FX duplication','eight-entry history','no external network requests','no page errors'],recentCount,sizes,errors,screenshots:out};
 fs.writeFileSync(out+'browser-result.json',JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify(report));
 } finally { await browser.close(); }
