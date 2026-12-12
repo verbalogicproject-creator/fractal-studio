@@ -2,8 +2,8 @@
 
 [Port 5210](http://127.0.0.1:5210) is a separate trial with waveform clips routed
 through FX 63 and Delay. The [trial guide](docs/a19-playlist-audio.md) describes
-import, route, trim, split, and the scoped verification. Current limits include
-resident WAV input at its original speed. Continue with clip fades, bounded
+import, route, trim, split, fades, and the scoped verification. Current limits include
+resident WAV input at its original speed. Continue with bounded
 streaming, pitch-preserving stretch and the Space 3D return.
 
 ## A19 mixer trial

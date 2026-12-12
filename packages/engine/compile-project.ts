@@ -13,7 +13,7 @@ export interface PreparedPlan {
   instances: { id: string; module: string; mixer: number; samplePath?: string }[];
   mixers: { output: number; gain: number; pan: number; mute: boolean; inserts: number[]; route?: MixerRoute }[];
   events: { frame: number; instance: number; voice: number; parameter: string; value: number }[];
-  audio?: { path: string; mixer: number; start: number; end: number; offset: number }[];
+  audio?: { path: string; mixer: number; start: number; end: number; offset: number; fades?: [number, number, number, number] }[];
   revision: number;
 }
 const audioEffects = new Set(["studio.synth.proeq", "studio.synth.delay", "studio.synth.profilter"]);
@@ -39,7 +39,11 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
     require(path, `WAV missing for clip ${clip.id}`);
     const start = frameAt(clip.start), end = frameAt(clip.start + clip.duration);
     const sourceBpm = "audio" in clip ? clip.audio.sourceBpm : p.tempo[0].bpm;
-    if (end > start) audio.push({ path, mixer, start, end, offset: Math.round(clip.offset * 60 * 48000 / (PPQ * sourceBpm)) });
+    const sourceFrame = (tick: number) => Math.round(tick * 60 * 48000 / (PPQ * sourceBpm));
+    const fades = "audio" in clip && "fades" in clip.audio ? clip.audio.fades : undefined;
+    if (end > start) audio.push({ path, mixer, start, end, offset: sourceFrame(clip.offset),
+      ...(fades ? { fades: [sourceFrame(fades.in.offset), sourceFrame(fades.in.offset + fades.in.duration),
+        sourceFrame(fades.out.offset), sourceFrame(fades.out.offset + fades.out.duration)] } : {}) });
   }
   require(audio.length <= 4096, "Native audio placement bound exceeded");
   const all = [...p.sources.map(s => ({ module: s.instrument, mixer: s.mixerId })), ...ordered.flatMap(m => m.inserts.map(module => ({ module, mixer: m.id })))];
@@ -173,8 +177,9 @@ export function encodePlan(plan: PreparedPlan): string {
   const quote = (value: string) => JSON.stringify(value);
   const withSamples = plan.instances.some(instance => instance.samplePath !== undefined);
   const withAudio = Boolean(plan.audio?.length);
+  const withFades = Boolean(plan.audio?.some(clip => clip.fades));
   const withRouting = withAudio || plan.mixers.some(m => m.route && (!m.route.dry || m.route.sends.length || m.route.inputDelay || m.route.outputDelay));
-  const version = withAudio ? 4 : withRouting ? 3 : withSamples ? 2 : 1;
+  const version = withFades ? 5 : withAudio ? 4 : withRouting ? 3 : withSamples ? 2 : 1;
   return [`FRACTAL_PLAN ${version} 48000 ${plan.frames} ${plan.instances.length} ${plan.mixers.length} ${plan.events.length}${withAudio ? ` ${plan.audio!.length}` : ""}`,
     ...plan.instances.map(x => `${quote(x.id)} ${quote(x.module)} ${x.mixer}${version >= 2 ? ` ${quote(x.samplePath ?? "")}` : ""}`),
     ...plan.mixers.map(m => {
@@ -185,5 +190,5 @@ export function encodePlan(plan: PreparedPlan): string {
         ...route.sends.flatMap(send => [send.output, send.gain, Number(send.pre), send.delay])].join(" ");
     }),
     ...plan.events.map(e => `${e.frame} ${e.instance} ${e.voice} ${quote(e.parameter)} ${e.value}`),
-    ...(plan.audio ?? []).map(clip => `${quote(clip.path)} ${clip.mixer} ${clip.start} ${clip.end} ${clip.offset}`), ""].join("\n");
+    ...(plan.audio ?? []).map(clip => `${quote(clip.path)} ${clip.mixer} ${clip.start} ${clip.end} ${clip.offset}${withFades ? ` ${(clip.fades ?? [0, 0, 0, 0]).join(" ")}` : ""}`), ""].join("\n");
 }

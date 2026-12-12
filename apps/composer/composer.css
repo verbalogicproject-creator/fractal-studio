@@ -149,3 +149,6 @@
 .clip-audio { background:#313f53; border-color:#718da6; }
 .clip-audio .playlist-clip-label { color:#e1eef6; background:#475e75; }
 .playlist-audio-peak { stroke:#c9eaf3; stroke-width:1; }
+
+.playlist-fade-input { width:62px; }
+.playlist-audio-fade { stroke:#f0d6a2; stroke-width:1.5; }

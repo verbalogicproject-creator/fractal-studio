@@ -40,7 +40,12 @@ const placementFields = {
   id, laneId: id, kind: choice("pattern", "audio", "automation"), contentId: id,
   start: tick, duration, offset: tick,
 };
-const audioPlacement = object({ mixerId: id, sourceBpm: num(1, 1000), sourceLength: duration });
+const audioPlacementFields = { mixerId: id, sourceBpm: num(1, 1000), sourceLength: duration };
+export const audioFadeSchema = object({ offset: tick, duration: tick });
+const audioPlacement = union(
+  object({ ...audioPlacementFields, fades: object({ in: audioFadeSchema, out: audioFadeSchema }) }),
+  object(audioPlacementFields),
+);
 export const placementSchema = union(
   object({ ...placementFields, kind: choice("audio"), audio: audioPlacement }),
   object(placementFields),
@@ -139,6 +144,9 @@ export function validateProject(value: unknown): Project {
     if ("audio" in clip) {
       ref(clip.audio.mixerId, "mixer");
       if (clip.offset + clip.duration > clip.audio.sourceLength) fail("INVALID", "Audio clip exceeds its source");
+      if ("fades" in clip.audio && Object.values(clip.audio.fades).some(fade => fade.offset + fade.duration > clip.audio.sourceLength)) {
+        fail("INVALID", "Audio fade exceeds its source");
+      }
     }
     if (clip.kind !== "audio") {
       const content = (clip.kind === "pattern" ? p.patterns : p.automation).find(x => x.id === clip.contentId)!;

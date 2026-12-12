@@ -86,10 +86,17 @@ struct PreparedClip {
   const PCM* pcm;
   int mixer;
   std::uint64_t start,end,offset;
+  Fade fadeIn,fadeOut;
+  static float fadePosition(const Fade& fade, std::uint64_t frame) noexcept {
+    if(frame<=fade.start)return 0;
+    if(frame>=fade.end)return 1;
+    return float(frame-fade.start)/float(fade.end-fade.start);
+  }
   void mix(Buffer& buffer, std::uint64_t frame, std::uint64_t limit) const noexcept {
     const auto last=std::min(limit,end);
     for(auto f=std::max(frame,start);f<last;++f) {
-      const auto source=(f-start+offset)*pcm->rate;
+      const auto position=f-start+offset;
+      const auto source=position*pcm->rate;
       const auto i=source/48000;
       if(i>=pcm->frames)break;
       const auto next=std::min(i+1,std::uint64_t(pcm->frames-1));
@@ -98,8 +105,11 @@ struct PreparedClip {
         const auto a=pcm->audio[base+i], b=pcm->audio[base+next];
         return a+(b-a)*t;
       };
-      buffer.left[f-frame]+=read(0);
-      buffer.right[f-frame]+=read(pcm->channels==2?pcm->frames:0);
+      const auto gainIn=fadeIn.start<fadeIn.end?fadePosition(fadeIn,position):1.f;
+      const auto gainOut=fadeOut.start<fadeOut.end?1.f-fadePosition(fadeOut,position):1.f;
+      const auto gain=gainIn*gainOut;
+      buffer.left[f-frame]+=read(0)*gain;
+      buffer.right[f-frame]+=read(pcm->channels==2?pcm->frames:0)*gain;
     }
   }
 };
@@ -137,8 +147,8 @@ Plan readPlan(const std::string& path) {
   std::ifstream in(path); require(bool(in),"Cannot open prepared plan");
   std::string magic; int version, rate; std::size_t ni,nm,ne,na=0; Plan p;
   require(bool(in>>magic>>version>>rate>>p.frames>>ni>>nm>>ne),"Malformed plan header");
-  require(magic=="FRACTAL_PLAN"&&(version>=1&&version<=4)&&rate==48000,"Unsupported native plan version/rate");
-  if(version==4)require(bool(in>>na)&&na<=maxAudioClips,"Audio clip count bound exceeded");
+  require(magic=="FRACTAL_PLAN"&&(version>=1&&version<=5)&&rate==48000,"Unsupported native plan version/rate");
+  if(version>=4)require(bool(in>>na)&&na<=maxAudioClips,"Audio clip count bound exceeded");
   require(p.frames>0&&p.frames<=48000ull*60*30&&ni<=maxInstances&&nm>0&&nm<=maxMixers&&ne<=maxEvents,"Plan bounds exceeded");
   for(std::size_t i=0;i<ni;++i) { Instance x; require(bool(in>>std::quoted(x.id)>>std::quoted(x.module)>>x.mixer),"Malformed instance");if(version>=2)require(bool(in>>std::quoted(x.samplePath))&&x.samplePath.size()<4096,"Malformed resident path");p.instances.push_back(std::move(x)); }
   for(std::size_t i=0;i<nm;++i) {
@@ -164,6 +174,8 @@ Plan readPlan(const std::string& path) {
   for(std::size_t i=0;i<na;++i) {
     AudioClip clip;
     require(bool(in>>std::quoted(clip.path)>>clip.mixer>>clip.start>>clip.end>>clip.offset),"Malformed audio clip");
+    if(version>=5)require(bool(in>>clip.fadeIn.start>>clip.fadeIn.end>>clip.fadeOut.start>>clip.fadeOut.end),
+      "Malformed audio fades");
     p.audio.push_back(std::move(clip));
   }
   std::string extra;require(!(in>>extra),"Trailing plan data");return p;
@@ -227,7 +239,9 @@ struct Graph::Impl {
         &&clip.offset<=48000ull*60*30&&!clip.path.empty()&&clip.path.size()<4096,"Invalid audio clip");
       auto resource=clipPCM.find(clip.path);
       if(resource==clipPCM.end())resource=clipPCM.emplace(clip.path,readPCM(clip.path,sampleBudget)).first;
-      clips.push_back({&resource->second,clip.mixer,clip.start,clip.end,clip.offset});
+      const auto validFade=[](const Fade& fade){return fade.start<=fade.end&&fade.end<=48000ull*60*30+3000;};
+      require(validFade(clip.fadeIn)&&validFade(clip.fadeOut),"Invalid audio fades");
+      clips.push_back({&resource->second,clip.mixer,clip.start,clip.end,clip.offset,clip.fadeIn,clip.fadeOut});
     }
     std::stable_sort(clips.begin(),clips.end(),[](const auto& a,const auto& b){return a.start<b.start;});
     activeClips.reserve(clips.size());

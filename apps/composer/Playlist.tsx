@@ -43,6 +43,18 @@ function ClipPreview({ project, clip, peaks }: { project: Project; clip: Placeme
       return <line key={index} x1={x} x2={x} y1={50 - high * 45} y2={50 - low * 45}
         className="playlist-audio-peak" vectorEffect="non-scaling-stroke"/>;
     })}
+    {"audio" in clip && "fades" in clip.audio && Object.entries(clip.audio.fades).map(([edge, fade]) => {
+      if (!fade.duration) return null;
+      const start = Math.max(clip.offset, fade.offset), end = Math.min(clip.offset + clip.duration, fade.offset + fade.duration);
+      if (end <= start) return null;
+      const x = (tick: number) => (tick - clip.offset) * 1000 / clip.duration;
+      const y = (tick: number) => {
+        const progress = (tick - fade.offset) / fade.duration;
+        return 96 - (edge === "in" ? progress : 1 - progress) * 92;
+      };
+      return <line key={edge} x1={x(start)} x2={x(end)} y1={y(start)} y2={y(end)}
+        className="playlist-audio-fade" vectorEffect="non-scaling-stroke"/>;
+    })}
     {shape.notes?.map(note => <line key={note.id} x1={note.x} x2={note.end} y1={note.y} y2={note.y}
       className="playlist-midi-note" vectorEffect="non-scaling-stroke"/>)}
     {shape.paths?.map((path, axis) => <g key={axis}>
@@ -156,6 +168,27 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
   function commitClip(next: Placement, label: string) {
     submit([{ type: "placement.edit", args: { placementId: next.id, laneId: next.laneId, start: next.start, duration: next.duration, offset: next.offset } }], label);
   }
+  function audioFadeFields(clip: Extract<Placement, { audio: unknown }>) {
+    const { audio, offset, duration } = clip;
+    const millisecondsPerTick = 60000 / (project.ppq * audio.sourceBpm);
+    const max = Math.ceil(duration * millisecondsPerTick);
+    return (["in", "out"] as const).map(edge => {
+      const current = "fades" in audio ? audio.fades[edge] : undefined;
+      const visible = current ? Math.max(0, Math.min(offset + duration, current.offset + current.duration) - Math.max(offset, current.offset)) : 0;
+      const value = Math.round(visible * millisecondsPerTick);
+      return <label key={edge}>Fade {edge} (ms) <input className="playlist-fade-input" type="number" min={0} max={max} step={1}
+        aria-label={`Fade ${edge} milliseconds`} disabled={busy} defaultValue={value} key={`${clip.id}:${value}`}
+        onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
+        onBlur={event => {
+          const entered = event.currentTarget.valueAsNumber;
+          event.currentTarget.value = String(value);
+          if (!Number.isFinite(entered) || entered < 0 || entered > max || entered === value) return;
+          const length = Math.min(duration, Math.round(entered / millisecondsPerTick));
+          const fade = { offset: length && edge === "out" ? offset + duration - length : length ? offset : 0, duration: length };
+          submit([{ type: "audio.fade", args: { placementId: clip.id, edge, fade } }], `Set fade ${edge}`);
+        }}/></label>;
+    });
+  }
   function splitAudio(clip: Placement, at: number) {
     const left = at - clip.start;
     submit([
@@ -187,6 +220,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
       {selected && "audio" in selected && <label>Clip FX <select aria-label="Clip FX channel" value={selected.audio.mixerId} disabled={busy}
         onChange={event => submit([{ type: "audio.route", args: { placementId: selected.id, mixerId: event.target.value } }],
           "Route Playlist WAV")}>{fxOptions}</select></label>}
+      {selected && "audio" in selected && audioFadeFields(selected)}
       <label>Zoom <select aria-label="Playlist zoom" value={zoom} onChange={event => setZoom(Number(event.target.value))}>
         <option value={1}>Fit</option><option value={2}>2×</option><option value={4}>4×</option><option value={8}>8×</option>
       </select></label>

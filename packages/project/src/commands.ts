@@ -1,5 +1,5 @@
 import { array, bool, choice, fail, id, jsonData, num, object, str, tick, duration, union, type Schema, type Infer } from "./schema.ts";
-import { automationPointSchema, automationSchema, moduleSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
+import { audioFadeSchema, automationPointSchema, automationSchema, moduleSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
 
 function find<T extends { id: string }>(items: T[], key: string): T {
   return items.find(x => x.id === key) ?? fail("MISSING", `entity not found: ${key}`);
@@ -124,6 +124,15 @@ export const commands = {
   "placement.add": define("Place/repeat existing linked content", placementSchema, "project", null, (p, a) => add(p.placements, a)),
   "placement.edit": define("Move/trim a placement with explicit source offset", object({ placementId: id, laneId: id, start: tick, duration, offset: tick }), "placement", "placementId", (p, a) => {
     const { placementId, ...values } = a; Object.assign(find(p.placements, placementId), values);
+  }),
+  "audio.fade": define("Set a Playlist audio fade in source ticks", object({
+    placementId: id, edge: choice("in", "out"), fade: audioFadeSchema,
+  }), "placement", "placementId", (p, a) => {
+    const clip = find(p.placements, a.placementId);
+    if (!("audio" in clip)) fail("UNAVAILABLE", "Audio fades are unavailable");
+    const none = { offset: 0, duration: 0 };
+    const fades = "fades" in clip.audio ? clip.audio.fades : { in: none, out: none };
+    clip.audio = { ...clip.audio, fades: { ...fades, [a.edge]: a.fade } };
   }),
   "audio.route": define("Route a Playlist audio clip to a mixer strip", object({ placementId: id, mixerId: id }), "placement", "placementId", (p, a) => {
     const clip = find(p.placements, a.placementId);
