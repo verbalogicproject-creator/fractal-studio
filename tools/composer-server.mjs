@@ -104,12 +104,12 @@ async function withPreparedProject(project, work) {
     return await work(compileProject(project, catalogue, 1, paths), folder);
   } finally { await rm(folder, { recursive: true, force: true }); }
 }
-async function prepare(frame = 0) {
+async function prepare(frame = 0, loopEnd = undefined) {
   const project = app.snapshot();
   await withPreparedProject(project, async (plan, folder) => {
     const path = resolve(folder, "project.plan");
     await writeFile(path, encodePlan(plan), { flag: "wx" });
-    nativeStatus = await (await getNative()).send(`prepare ${JSON.stringify(path)} ${frame}`);
+    nativeStatus = await (await getNative()).send(loopEnd === undefined ? `prepare ${JSON.stringify(path)} ${frame}` : `loop ${JSON.stringify(path)} ${frame} ${loopEnd}`);
     preparedRevision = project.revision;
     planFrames = plan.frames;
   });
@@ -349,7 +349,7 @@ async function handle(request, response) {
       let deliveryWarning = "";
       if (native && !native.dead && receipt.revision !== before) {
         try {
-          if (preparedRevision === before && input.operation === "edit" && input.commands.length === 1 && input.commands[0].type === "instance.parameters") {
+          if (!nativeStatus.looping && preparedRevision === before && input.operation === "edit" && input.commands.length === 1 && input.commands[0].type === "instance.parameters") {
             const edit = input.commands[0].args;
             const current = app.snapshot().sources.find(source => source.instrument.id === edit.instanceId)?.instrument;
             const changes = current?.state.kickCurves ? edit.values.filter(value => curveUsesControl(value.parameterId)) : edit.values;
@@ -363,12 +363,14 @@ async function handle(request, response) {
       return json(response, 200, { ...receipt, warning });
     }
     if (request.url === "/api/transport") {
-      if (input.action === "play" || input.action === "seek") {
+      if (input.action === "play" || input.action === "seek" || input.action === "loop") {
         await releaseTouch();
         const project = app.snapshot(), tick = input.tick ?? 0;
         if (!Number.isSafeInteger(tick) || tick < 0 || tick >= project.end) throw new Error("Seek is outside the song");
-        const play = input.action === "play" || nativeStatus.playing;
-        await prepare(frameAtTick(project.tempo, tick));
+        const end = input.action === "loop" ? input.end : undefined;
+        if (input.action === "loop" && (!Number.isSafeInteger(end) || end <= tick || end > project.end)) throw new Error("Loop is outside the song");
+        const play = input.action !== "seek" || nativeStatus.playing;
+        await prepare(frameAtTick(project.tempo, tick), end === undefined ? undefined : frameAtTick(project.tempo, end));
         if (play) nativeStatus = await native.send("play");
       }
       else if (["pause", "stop", "status"].includes(input.action)) {
@@ -376,7 +378,7 @@ async function handle(request, response) {
         if (native) nativeStatus = await native.send(input.action);
       }
       else throw new Error("Unknown transport action");
-      if (nativeStatus.playing && nativeStatus.frame >= planFrames) nativeStatus = await native.send("pause");
+      if (nativeStatus.playing && (nativeStatus.frame >= planFrames || nativeStatus.loopUnderruns > 0)) nativeStatus = await native.send("pause");
       return json(response, 200, nativeStatus);
     }
     if (request.url === "/api/save") { await persist(); return json(response, 200, { saved: true }); }
@@ -397,7 +399,7 @@ async function handle(request, response) {
       if (range && (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) || range.start < 0 || range.start >= range.end || range.end > project.end)) throw new Error("Export range is outside the song");
       const rangeFrames = range ? [frameAtTick(project.tempo, range.start), frameAtTick(project.tempo, range.end)].map(String) : [];
       return await withPreparedProject(project, async (plan, folder) => {
-      const key = randomUUID(), path = resolve(folder, `export-${key}.plan`), file = `export-${key}.wav`;
+      const key = randomUUID(), path = resolve(folder, `export-${key}.plan`), file = `export-${range ? "range-" : ""}${key}.wav`;
       await writeFile(path, encodePlan(plan), { flag: "wx" });
       const child = spawn(resolve(values.binary), ["render", path, resolve(data, file), ...rangeFrames], { stdio: ["ignore", "pipe", "pipe"] });
       let message = ""; child.stderr.on("data", chunk => { if (message.length < 8192) message += chunk; }); child.stdout.resume();
@@ -408,8 +410,9 @@ async function handle(request, response) {
     }
     return json(response, 404, { message: "Action unavailable" });
   }
-  if (request.method === "GET" && /^\/export\/export-[a-f0-9-]+\.wav$/.test(request.url)) {
-    response.writeHead(200, { "Content-Type": "audio/wav", "Content-Disposition": 'attachment; filename="Fractal-composition.wav"' }); return response.end(await readFile(resolve(data, basename(request.url))));
+  if (request.method === "GET" && /^\/export\/export-(?:range-)?[a-f0-9-]+\.wav$/.test(request.url)) {
+    const name = request.url.includes("/export-range-") ? "Fractal-range.wav" : "Fractal-composition.wav";
+    response.writeHead(200, { "Content-Type": "audio/wav", "Content-Disposition": `attachment; filename="${name}"` }); return response.end(await readFile(resolve(data, basename(request.url))));
   }
   const files = { "/": ["index.html", "text/html"], "/composer.js": ["composer.js", "text/javascript"], "/composer.css": ["composer.css", "text/css"] };
   if (request.method === "GET" && Object.hasOwn(files, request.url)) { const [file, mime] = files[request.url]; response.writeHead(200, { "Content-Type": mime }); return response.end(await readFile(resolve(assets, file))); }

@@ -23,6 +23,8 @@ public:
   // One producer; validates/resolves the whole batch off-thread, publishes once.
   enum class Delivery { parameter, touch, release };
   bool enqueue(const std::string& instance, const std::vector<std::pair<std::string,float>>& parameters, Delivery delivery = Delivery::parameter);
+  // Reuse an inactive graph from its original state; never call from the audio thread.
+  void rewind() noexcept;
   std::uint64_t position() const noexcept;
   std::uint64_t nonfinite() const noexcept;
 };

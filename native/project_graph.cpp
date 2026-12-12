@@ -55,7 +55,7 @@ std::shared_ptr<const sample::Asset> loadResident(const std::string& path, std::
   return asset;
 }
 #endif
-struct Control { float scheduled=0; bool held=false; };
+struct Control { float initial=0, scheduled=0; bool held=false; };
 struct Voice {
   std::unique_ptr<dsp> processor;
   APIUI ui;
@@ -144,7 +144,7 @@ struct Graph::Impl {
 #endif
         require(voice->processor->getNumOutputs()==2&&voice->processor->getNumInputs()==(instrument?0:2),"DSP channel mismatch");
         voice->controls.reserve(voice->ui.getParamsCount());
-        for(int index=0;index<voice->ui.getParamsCount();++index) voice->controls.push_back({*voice->ui.getParamZone(index)});
+        for(int index=0;index<voice->ui.getParamsCount();++index) { const float initial=*voice->ui.getParamZone(index);voice->controls.push_back({initial,initial,false}); }
         voice->awake=!instrument; node.voices.push_back(std::move(voice));
       }
       nodes.push_back(std::move(node));
@@ -212,6 +212,22 @@ bool Graph::enqueue(const std::string& instance,const std::vector<std::pair<std:
   if(pending.size()>free)return false;
   for(const auto& e:pending){s.live[cursor]=e;cursor=(cursor+1)%Impl::capacity;}
   s.head.store(cursor,std::memory_order_release);return true;
+}
+void Graph::rewind() noexcept {
+  auto& s=*impl_;
+  for(auto& node:s.nodes)for(auto& ptr:node.voices){
+    auto& voice=*ptr;
+    voice.processor->instanceClear();
+    voice.awake=!node.instrument;voice.quiet=0;
+    for(std::size_t index=0;index<voice.controls.size();++index){
+      auto& control=voice.controls[index];
+      control.scheduled=control.initial;control.held=false;
+      *voice.ui.getParamZone(int(index))=control.initial;
+    }
+  }
+  s.next=0;s.generated=0;s.consumed=0;s.bad=0;s.available=0;s.offset=0;
+  s.head.store(0,std::memory_order_relaxed);s.tail.store(0,std::memory_order_relaxed);
+  s.published.store(0,std::memory_order_release);s.publishedBad.store(0,std::memory_order_release);
 }
 std::uint64_t Graph::position()const noexcept{return impl_->published.load(std::memory_order_acquire);}
 std::uint64_t Graph::nonfinite()const noexcept{return impl_->publishedBad.load(std::memory_order_acquire);}

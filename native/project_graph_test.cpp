@@ -24,5 +24,15 @@ int main()try{
   p=original;p.instances[0].module="unadmitted";rejects([&]{Graph g(p);});
   {Graph graph(original);check(!graph.enqueue("missing",{{"cutoff",100}}),"Unknown live instance accepted");check(!graph.enqueue("bass",{{"cutoff",100},{"unknown",1}}),"Partial bad live batch accepted");check(graph.enqueue("bass",{{"cutoff",1200}}),"Valid live batch refused");std::vector<float> out(2048);graph.process(out.data(),1024);check(!graph.nonfinite(),"Live batch produced nonfinite audio");check(std::memcmp(out.data(),reference.data(),out.size()*sizeof(float))!=0,"Live cutoff did not change audio");}
   {Graph graph(original);int count=0;while(graph.enqueue("bass",{{"cutoff",500}})){check(++count<4096,"Unbounded live queue");}check(count>0,"Live queue capacity zero");std::vector<float> out(32);graph.process(out.data(),16);check(graph.enqueue("bass",{{"cutoff",600}}),"Drained live queue stayed full");}
+  {
+    Graph graph(original);
+    std::vector<float> scratch(2048), repeated(22000*2);
+    check(graph.enqueue("bass",{{"cutoff",1900}},Graph::Delivery::touch),"Touch update refused");
+    graph.process(scratch.data(),1024);
+    graph.rewind();
+    check(graph.position()==0,"Rewind did not reset the frame cursor");
+    graph.process(repeated.data(),22000);
+    check(std::memcmp(repeated.data(),reference.data(),reference.size()*sizeof(float))==0,"Rewind changed audio or retained Touch state");
+  }
   std::cout<<"project graph partition/mute/bounds/identity contracts pass\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

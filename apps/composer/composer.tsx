@@ -18,7 +18,7 @@ import type { Project, Module, Note } from "../../packages/project/src/model.ts"
 import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
 
-type State = { kickCurves?: boolean; samples?: boolean; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: { recent: { sequence: number; controlId: string; status: string }[] } };
+type State = { kickCurves?: boolean; samples?: boolean; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; looping?: boolean; loopUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: { recent: { sequence: number; controlId: string; status: string }[] } };
 type MenuAction = { label: string; run: () => void; disabled?: boolean };
 type Menu = { x: number; y: number; title: string; actions: MenuAction[]; anchor: HTMLElement };
 
@@ -82,7 +82,7 @@ function ModuleEditor({ instance, definition, state, refresh, send, problem, ope
       read(id) { const p = state.current.project, m = [...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)].find(m => m.id === id); if (!m) throw new Error("Module instance unavailable"); return { revision: p.revision, base: (m.state as { params: Record<string, number> }).params, applied: {} }; },
       preview(id, values) {
         const { project, native } = state.current;
-        if (!native.playing) return;
+        if (!native.playing || native.looping) return;
         const tick = tickAtFrame(project.tempo, native.frame, project.end);
         const clip = project.placements.find(item => {
           const curve = project.automation.find(curve => curve.id === item.contentId);
@@ -322,6 +322,7 @@ function Composer({ initial }: { initial: State }) {
       <label>First bar <input type="number" min={1} max={Math.ceil(p.end / 3840)} step={1} value={startBar} onChange={event => setStartBar(Number(event.target.value))} required /></label>
       <label>Last bar <input type="number" min={startBar} max={Math.ceil(p.end / 3840)} step={1} value={lastBar} onChange={event => setLastBar(Number(event.target.value))} required /></label>
       <button type="button" disabled={busy || !Number.isInteger(startBar) || startBar < 1 || (startBar - 1) * 3840 >= p.end} onClick={() => invoke(async () => { await api("transport", { action: "play", tick: (startBar - 1) * 3840 }); await refresh(); })}>Play from first bar</button>
+      <button type="button" disabled={busy || !Number.isInteger(startBar) || !Number.isInteger(lastBar) || startBar < 1 || lastBar < startBar || (startBar - 1) * 3840 >= p.end} onClick={() => invoke(async () => { await api("transport", { action: "loop", tick: (startBar - 1) * 3840, end: Math.min(lastBar * 3840, p.end) }); await refresh(); setNotice("Looping the selected bars."); })}>Loop range</button>
       <button disabled={busy}>Export range</button>
     </form>}
     <div className="desktop-shell browser-hidden"><main className="desktop-canvas" ref={desktop.canvas} aria-label="Fractal composition desktop">
@@ -370,7 +371,7 @@ function Composer({ initial }: { initial: State }) {
           <button disabled={busy} onClick={() => invoke(() => send([{ type: "placement.remove", args: { placementId: automationClip.id } }], "Remove automation clip"))}>Remove automation clip</button>
         </> : <p>Right-click a module control to create an automation clip.</p>}
       </div></DesktopWindow>
-      <DesktopWindow id="context" onInteraction={observe} subtitle="Application state and actual host telemetry"><div className="composer-panel"><h2>Native playback</h2><p>{state.native.playing ? "Playing" : "Stopped"} · {state.native.callbacks} callbacks</p><p>Over-budget callbacks: {state.native.overBudget ?? 0}<br/>Output guard clipped samples: {state.native.clippedSamples ?? 0}</p><p>Full platform/performance qualification and human listening remain pending.</p><h3>Recent application gestures</h3>{state.context.recent.map(g => <p key={g.sequence}>{g.controlId} · {g.status}</p>)}</div></DesktopWindow>
+      <DesktopWindow id="context" onInteraction={observe} subtitle="Application state and actual host telemetry"><div className="composer-panel"><h2>Native playback</h2><p>{state.native.playing ? "Playing" : "Stopped"} · {state.native.callbacks} callbacks</p><p>Over-budget callbacks: {state.native.overBudget ?? 0}<br/>Output guard clipped samples: {state.native.clippedSamples ?? 0}<br/>Loop buffer underruns: {state.native.loopUnderruns ?? 0}</p><p>Full platform/performance qualification and human listening remain pending.</p><h3>Recent application gestures</h3>{state.context.recent.map(g => <p key={g.sequence}>{g.controlId} · {g.status}</p>)}</div></DesktopWindow>
     </main></div>
     {editor && definition && <div className="composer-modal" role="dialog" aria-modal="true" aria-label={`${definition.id} editor`}><div className="composer-module"><header><strong>{p.sources.find(s => s.instrument.id === editor.id)?.name ?? "Pro EQ"}</strong><button onClick={() => setEditor("")}>Close module</button></header>
       {state.kickCurves && editor.moduleId === "studio.synth.kick" && <>
