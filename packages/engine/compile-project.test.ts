@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { Application, createProject } from "../project/src/index.ts";
+import { Application, createProject, type Command } from "../project/src/index.ts";
 import { Catalogue, createModuleAuthority, initialState } from "../../../module-sdk/src/index.ts";
 import { compileProject, encodePlan } from "./compile-project.ts";
 
@@ -181,7 +181,7 @@ test("native automation applies a held value through the tick before a non-grid 
 
 test("host bypass retains automation, and removal keeps the other axis and is undoable", async () => {
   const { app, catalogue } = await fixture();
-  const edit = (key: string, commands: Parameters<typeof app.execute>[0]["commands"]) => {
+  const edit = (key: string, commands: Command[]) => {
     const project = app.snapshot();
     return app.execute({ projectId: project.id, expectedRevision: project.revision, key, label: key, operation: "edit", commands });
   };
