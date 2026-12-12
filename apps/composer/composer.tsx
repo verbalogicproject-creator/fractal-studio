@@ -21,7 +21,7 @@ import { Face as ProFilterFace } from "../../../instruments-plugins/pro-filter/e
 import { Playlist } from "./Playlist.tsx";
 import { TimeMarks, useTimeMarks, useWidth, type Placement, type TimeRange } from "./Timeline.tsx";
 import { barAt } from "../../packages/engine/musical-grid.ts";
-import type { Project, Module, Note } from "../../packages/project/src/model.ts";
+import { MAX_FX_CHANNEL, mixerChannelNumbers, type Project, type Module, type Note } from "../../packages/project/src/model.ts";
 import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
 
@@ -210,6 +210,23 @@ function Composer({ initial }: { initial: State }) {
   const pianoMarks = useTimeMarks(p.meter, 0, patternLength, pianoWidth);
   const playTick = state.native.playing ? tickAtFrame(p.tempo, state.native.frame, p.end) : undefined;
   const instances = [...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)], editor = instances.find(m => m.id === editorId), definition = state.definitions.find(d => d.id === editor?.moduleId);
+  const editorSource = p.sources.find(item => item.instrument.id === editorId);
+  const editorMixer = editorSource?.mixerId ?? p.mixers.find(item => item.inserts.some(fx => fx.id === editorId))?.id;
+  const fxNumbers = useMemo(() => mixerChannelNumbers(p.mixers), [p.mixers]);
+  const editorNumber = editorMixer === undefined ? undefined : fxNumbers.get(editorMixer);
+  async function routeInstrument(instrument: Project["sources"][number], number: number) {
+    const target = p.mixers.find(item => fxNumbers.get(item.id) === number);
+    if (target?.id === instrument.mixerId) return;
+    const mixerId = target?.id ?? uid("mix");
+    const edits: Command[] = [];
+    if (!target) {
+      const master = p.mixers.find(item => item.kind === "master")!;
+      edits.push({ type: "mixer.add", args: { id: mixerId, name: `Insert ${number}`, kind: "channel",
+        fxChannel: number, outputId: master.id, gain: 1, pan: 0, mute: false, solo: false, inserts: [], sends: [] } });
+    }
+    edits.push({ type: "source.route", args: { sourceId: instrument.id, mixerId } });
+    await send(edits, `Route ${instrument.name} to FX ${String(number).padStart(2, "0")}`, p.revision);
+  }
   function selectPlacement(item: Placement) {
     setPlaylistId(item.id);
     if (item.kind === "pattern") { setClip(item.id); setNote(""); }
@@ -483,7 +500,27 @@ function Composer({ initial }: { initial: State }) {
       </div></DesktopWindow>
       <DesktopWindow id="context" onInteraction={observe} subtitle="Application state and actual host telemetry"><div className="composer-panel"><h2>Native playback</h2><p>{state.native.playing ? "Playing" : "Stopped"} · {state.native.callbacks} callbacks</p><p>Over-budget callbacks: {state.native.overBudget ?? 0}<br/>Output guard clipped samples: {state.native.clippedSamples ?? 0}<br/>Loop buffer underruns: {state.native.loopUnderruns ?? 0}</p><p>Full platform/performance qualification and human listening remain pending.</p><h3>Recent application gestures</h3>{state.context.recent.map(g => <p key={g.sequence}>{g.controlId} · {g.status}</p>)}</div></DesktopWindow>
     </main></div>
-    {editor && definition && <div className="composer-modal" role="dialog" aria-modal="true" aria-label={`${definition.id} editor`}><div className="composer-module"><header><strong>{p.sources.find(s => s.instrument.id === editor.id)?.name ?? moduleName(definition.id)}</strong><button onClick={() => setEditor("")}>Close module</button></header>
+    {editor && definition && <div className="composer-modal" role="dialog" aria-modal="true" aria-label={`${definition.id} editor`}><div className="composer-module"><header>
+      <strong>{editorSource?.name ?? moduleName(definition.id)}</strong>
+      <div className="module-header-controls">
+        {editorNumber !== undefined && <label className="module-fx-channel">FX
+          {editorSource ? <input type="number" aria-label="FX channel" title="FX channel 0 is Master"
+            key={`${editor.id}:${editorNumber}`} defaultValue={editorNumber} min={0} max={MAX_FX_CHANNEL} step={1} disabled={busy}
+            onKeyDown={event => {
+              if (event.key === "Enter") event.currentTarget.blur();
+              if (event.key === "Escape") { event.currentTarget.value = String(editorNumber); event.currentTarget.blur(); }
+            }}
+            onBlur={event => {
+              const next = event.currentTarget.valueAsNumber;
+              event.currentTarget.value = String(editorNumber);
+              if (Number.isInteger(next) && next >= 0 && next <= MAX_FX_CHANNEL && next !== editorNumber) {
+                invoke(() => routeInstrument(editorSource, next));
+              }
+            }}/> : <output aria-label="FX channel">{String(editorNumber).padStart(2, "0")}</output>}
+        </label>}
+        <button onClick={() => setEditor("")}>Close module</button>
+      </div>
+    </header>
       {state.kickCurves && editor.moduleId === "studio.synth.kick" && <>
         <KickCurveEditor key={`${p.id}:${editor.id}:curves`}
           saved={(editor.state as { kickCurves?: KickCurves }).kickCurves} bassOnsetMs={bassOnsetMs}

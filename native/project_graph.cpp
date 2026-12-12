@@ -42,7 +42,7 @@ constexpr int quantum=16, voices=16;
 #ifdef FRACTAL_SAMPLE_SYNTH
 using ResidentResources = std::map<std::string, std::shared_ptr<const sample::Asset>>;
 #endif
-constexpr std::size_t maxEvents=200000, maxInstances=64, maxMixers=32;
+constexpr std::size_t maxEvents=200000, maxInstances=64, maxMixers=64;
 void require(bool ok, const char* reason) { if(!ok) throw std::invalid_argument(reason); }
 #ifdef FRACTAL_SAMPLE_SYNTH
 std::shared_ptr<const sample::Asset> loadResident(const std::string& path, std::size_t& remaining) {

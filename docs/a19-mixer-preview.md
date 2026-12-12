@@ -8,6 +8,12 @@ compare pre-fader and post-fader send taps while changing the channel level.
 Select Echo to open Delay, or select Psy Bass to open Pro Filter. Structural
 edits stop playback. Start playback again after making routing changes.
 
+The module header shows its assigned FX channel. On an instrument, type a
+number from 0 to 63 and press Enter to route it. Channel 0 is Master. An
+unused number creates that strip. An effect displays the number of its
+owning strip. The Mixer shows plain numbers above the strip names.
+Existing projects retain their routing and get numbers from their strip order.
+
 Pre-fader sends tap the post-insert signal before channel gain and pan.
 Channel mute silences both taps. Inserts run in order. The merge planner
 aligns dry and routed paths, including Pro Filter's seven processing frames.

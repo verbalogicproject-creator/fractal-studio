@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { initialState, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import type { Command } from "../../packages/project/src/commands.ts";
-import type { Project } from "../../packages/project/src/model.ts";
+import { MAX_FX_CHANNEL, mixerChannelNumbers, type Project } from "../../packages/project/src/model.ts";
 
 const names: Record<string, string> = {
   "studio.synth.proeq": "Pro EQ",
@@ -22,6 +22,8 @@ export function MixerPanel({ project, definitions, busy, submit, edit }: {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<"group" | "return">("return");
   const mixer = project.mixers.find(item => item.id === selected) ?? project.mixers[0];
+  const numbers = mixerChannelNumbers(project.mixers);
+  const strips = project.mixers.slice().sort((a, b) => numbers.get(a.id)! - numbers.get(b.id)!);
   const returns = project.mixers.filter(item => item.kind === "return" && item.id !== mixer.id);
   const available = returns.filter(item => !mixer.sends.some(send => send.targetId === item.id));
   const effects = definitions.filter(item => item.role === "effect" && Object.hasOwn(names, item.id));
@@ -59,10 +61,11 @@ export function MixerPanel({ project, definitions, busy, submit, edit }: {
     <form className="timeline-tools" onSubmit={event => { event.preventDefault(); addBus(); }}>
       <label>Bus name <input value={name} onChange={event => setName(event.target.value)} maxLength={64}/></label>
       <label>Type <select value={kind} onChange={event => setKind(event.target.value as typeof kind)}><option value="return">Return</option><option value="group">Group</option></select></label>
-      <button disabled={busy}>Add bus</button>
+      <button disabled={busy || project.mixers.length > MAX_FX_CHANNEL}>Add bus</button>
     </form>
     <div className="routing-strips" aria-label="Mixer channels">
-      {project.mixers.map(item => <div key={item.id} className={`routing-strip routing-${item.kind}${mixer.id === item.id ? " active" : ""}`}>
+      {strips.map(item => <div key={item.id} className={`routing-strip routing-${item.kind}${mixer.id === item.id ? " active" : ""}`}>
+        <span className="routing-number">{String(numbers.get(item.id)).padStart(2, "0")}</span>
         <button aria-pressed={item.id === mixer.id} onClick={() => select(item.id)}>{item.name}</button>
         <small>{stripRole[item.kind]}</small>
         <label className="routing-pan">Pan <input type="number" aria-label={`${item.name} pan`} disabled={busy}

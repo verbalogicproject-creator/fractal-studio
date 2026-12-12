@@ -1,5 +1,5 @@
-import { array, bool, choice, fail, id, jsonData, num, object, str, tick, duration, type Schema, type Infer } from "./schema.ts";
-import { automationPointSchema, automationSchema, moduleSchema, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
+import { array, bool, choice, fail, id, jsonData, num, object, str, tick, duration, union, type Schema, type Infer } from "./schema.ts";
+import { automationPointSchema, automationSchema, moduleSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
 
 function find<T extends { id: string }>(items: T[], key: string): T {
   return items.find(x => x.id === key) ?? fail("MISSING", `entity not found: ${key}`);
@@ -15,12 +15,16 @@ export interface Definition<T> {
 function define<T>(description: string, schema: Schema<T>, target: EntityKind, targetField: string | null, apply: Definition<T>["apply"]): Definition<T> {
   return { description, schema, target, targetField, apply };
 }
-const mixer = object({
+const mixerFields = {
   id, name: str(), kind: choice("channel", "group", "return"), outputId: id,
   gain: num(0, 4), pan: num(-1, 1), mute: bool, solo: bool,
   inserts: array(moduleSchema, 64),
   sends: array(object({ id, targetId: id, gain: num(0, 4), position: choice("pre", "post") }), 64),
-});
+};
+const mixer = union(
+  object({ ...mixerFields, fxChannel: num(1, MAX_FX_CHANNEL, true) }),
+  object(mixerFields),
+);
 export const commands = {
   "project.rename": define("Rename project", object({ name: str() }), "project", null, (p, a) => { p.name = a.name; }),
   "source.add": define("Add source with explicit mixer assignment", sourceSchema, "project", null, (p, a) => add(p.sources, a)),
@@ -37,10 +41,16 @@ export const commands = {
     const connections = p.connections.filter(c => mapping.has(c.target.instanceId));
     if (connections.length !== a.connectionIds.length) fail("INVALID", "provide one ID per cloned parameter cable");
     add(p.sources, { ...source, id: a.newSourceId, mixerId: a.newMixerId, instrument: { ...source.instrument, id: a.instrumentId } });
-    add(p.mixers, { ...channel, id: a.newMixerId, inserts: channel.inserts.map((fx, i) => ({ ...fx, id: a.insertIds[i] })), sends: channel.sends.map((s, i) => ({ ...s, id: a.sendIds[i] })) });
+    const { fxChannel: _previousNumber, ...channelState } = channel as typeof channel & { fxChannel?: number };
+    add(p.mixers, { ...channelState, id: a.newMixerId, inserts: channel.inserts.map((fx, i) => ({ ...fx, id: a.insertIds[i] })), sends: channel.sends.map((s, i) => ({ ...s, id: a.sendIds[i] })) });
     for (const [i, c] of connections.entries()) add(p.connections, { ...c, id: a.connectionIds[i], source: { ...c.source, instanceId: mapping.get(c.source.instanceId) ?? c.source.instanceId }, target: { ...c.target, instanceId: mapping.get(c.target.instanceId) ?? c.target.instanceId } });
   }),
-  "mixer.add": define("Add explicit mixer channel/group/return", mixer, "project", null, (p, a) => add(p.mixers, a)),
+  "mixer.add": define("Add explicit mixer channel/group/return", mixer, "project", null, (p, a) => {
+    if ("fxChannel" in a && [...mixerChannelNumbers(p.mixers).values()].includes(a.fxChannel)) {
+      fail("CONFLICT", `FX channel ${a.fxChannel} already exists`);
+    }
+    add(p.mixers, a);
+  }),
   "mixer.route": define("Change mixer output", object({ mixerId: id, outputId: id }), "mixer", "mixerId", (p, a) => { find(p.mixers, a.mixerId).outputId = a.outputId; }),
   "mixer.level": define("Change gain/pan/mute/solo", object({ mixerId: id, gain: num(0, 4), pan: num(-1, 1), mute: bool, solo: bool }), "mixer", "mixerId", (p, a) => { const { mixerId, ...values } = a; Object.assign(find(p.mixers, mixerId), values); }),
   "mixer.sends": define("Replace ordered sends with explicit pre/post placement", object({ mixerId: id, sends: array(object({ id, targetId: id, gain: num(0, 4), position: choice("pre", "post") }), 64) }), "mixer", "mixerId", (p, a) => { find(p.mixers, a.mixerId).sends = a.sends; }),

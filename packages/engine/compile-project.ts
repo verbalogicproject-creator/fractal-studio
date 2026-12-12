@@ -24,7 +24,7 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
   require(Number.isFinite(tailSeconds) && tailSeconds >= 0 && tailSeconds <= 10, "Tail outside prototype bound");
   require(!p.connections.length, "Parameter cable delivery is not implemented yet");
   require(!p.placements.some(c => c.kind === "audio"), "Audio-clip delivery is not implemented yet");
-  require(p.sources.length + p.mixers.reduce((n, m) => n + m.inserts.length, 0) <= 64 && p.mixers.length <= 32, "Graph exceeds prototype bounds");
+  require(p.sources.length + p.mixers.reduce((n, m) => n + m.inserts.length, 0) <= 64, "Graph exceeds prototype bounds");
   const frameAt = (tick: number) => frameAtTick(p.tempo, tick);
   const { ordered, indices: mixerIndices, routes, arrivals, sourceEnabled, latency } = planMixer(p, effectLatency);
   const endFrame = frameAt(p.end), frames = endFrame + latency + Math.max(1, Math.round(tailSeconds * 48000));

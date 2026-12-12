@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Application, createProject, replay, canonical, type Command, type Envelope, type Module } from "../src/index.ts";
+import { Application, createProject, replay, canonical, mixerChannelNumbers, type Command, type Envelope, type Module } from "../src/index.ts";
 
 import { setup, envelope, fixture, instrument } from "./fixtures.ts";
 
@@ -120,4 +120,28 @@ test("later commands in a batch cannot mutate earlier args or corrupt journal re
   assert.deepEqual((journal.envelopes[0].commands[0] as typeof commands[0]).args, commands[0].args);
   const restored = await replay(journal.base, journal.envelopes);
   assert.deepEqual(restored.snapshot(), app.snapshot());
+});
+
+test("explicit FX numbers preserve legacy strips across routing, undo and replay", async () => {
+  const app = await fixture();
+  const earlier = mixerChannelNumbers(app.snapshot().mixers);
+  const slot = { id: "mix63", name: "Insert 63", kind: "channel" as const, fxChannel: 63, outputId: "master",
+    gain: 1, pan: 0, mute: false, solo: false, inserts: [], sends: [] };
+  await assert.rejects(app.execute(envelope(app, "occupiedFX", [{ type: "mixer.add", args: { ...slot, fxChannel: 1 } }])),
+    { code: "CONFLICT" });
+  await app.execute(envelope(app, "routeFX63", [
+    { type: "mixer.add", args: slot },
+    { type: "source.route", args: { sourceId: "bass", mixerId: slot.id } },
+  ]));
+  assert.equal(app.snapshot().sources[0].mixerId, slot.id);
+  const numbers = mixerChannelNumbers(app.snapshot().mixers);
+  assert.equal(numbers.get(slot.id), 63);
+  for (const [id, number] of earlier) assert.equal(numbers.get(id), number);
+  await app.execute(envelope(app, "undoFX63", [], "undo"));
+  assert.deepEqual(mixerChannelNumbers(app.snapshot().mixers), earlier);
+  assert.equal(app.snapshot().sources[0].mixerId, "mix");
+  await app.execute(envelope(app, "redoFX63", [], "redo"));
+  const journal = app.journal(), rebuilt = (await replay(journal.base, journal.envelopes)).snapshot();
+  assert.equal(mixerChannelNumbers(rebuilt.mixers).get(slot.id), 63);
+  assert.equal(rebuilt.sources[0].mixerId, slot.id);
 });

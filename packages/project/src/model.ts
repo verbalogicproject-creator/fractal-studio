@@ -2,6 +2,7 @@ import { union, array, bool, choice, duration, fail, id, jsonData, num, object, 
 
 export const FORMAT_VERSION = 1;
 export const PPQ = 960;
+export const MAX_FX_CHANNEL = 63;
 export const moduleSchema = object({
   id, kind: choice("builtin", "clap", "vst3"), moduleId: id, version: str("^.+$"),
   stateVersion: num(1, 100000, true), state: jsonData,
@@ -21,12 +22,16 @@ export const automationSchema = object({
   targets: array(targetSchema, 2),
   points: array(automationPointSchema),
 });
-const mixerSchema = object({
+const mixerFields = {
   id, name: str(), kind: choice("channel", "group", "return", "master"),
   outputId: str(), gain: num(0, 4), pan: num(-1, 1), mute: bool, solo: bool,
   inserts: array(moduleSchema, 64),
   sends: array(object({ id, targetId: id, gain: num(0, 4), position: choice("pre", "post") }), 64),
-});
+};
+export const mixerSchema = union(
+  object({ ...mixerFields, fxChannel: num(1, MAX_FX_CHANNEL, true) }),
+  object(mixerFields),
+);
 const mediaSchema = object({
   id, path: str(undefined, 1024), sha256: str("^[a-f0-9]{64}$", 64),
   availability: choice("available", "missing"), licence: str(), provenance: str(undefined, 2048),
@@ -43,11 +48,31 @@ export const projectSchema = object({
   loop: object({ enabled: bool, start: tick, end: duration }), end: duration,
   sources: array(sourceSchema), patterns: array(patternSchema),
   lanes: array(object({ id, name: str() })), placements: array(placementSchema),
-  mixers: array(mixerSchema), automation: array(automationSchema), media: array(mediaSchema),
+  mixers: array(mixerSchema, MAX_FX_CHANNEL + 1), automation: array(automationSchema), media: array(mediaSchema),
   sections: array(object({ id, name: str(), start: tick, duration })),
   connections: array(object({ id, source: targetSchema, target: targetSchema, depth: num(-1, 1) })),
 });
 export type Project = Infer<typeof projectSchema>;
+export function mixerChannelNumbers(mixers: Project["mixers"]): Map<string, number> {
+  const numbers = new Map<string, number>();
+  const occupied = new Set<number>();
+  for (const mixer of mixers) {
+    const number = mixer.kind === "master" ? 0 : "fxChannel" in mixer ? mixer.fxChannel : undefined;
+    if (number === undefined) continue;
+    if (occupied.has(number)) fail("CONFLICT", `FX channel ${number} already exists`);
+    occupied.add(number);
+    numbers.set(mixer.id, number);
+  }
+  // Older archives imply numbers from their mixer order.
+  let next = 1;
+  for (const mixer of mixers) {
+    if (numbers.has(mixer.id)) continue;
+    while (occupied.has(next)) next++;
+    numbers.set(mixer.id, next++);
+  }
+  return numbers;
+}
+
 export type Note = Infer<typeof noteSchema>;
 export type Module = Infer<typeof moduleSchema>;
 export type Target = Infer<typeof targetSchema>;
@@ -92,7 +117,9 @@ export function validateProject(value: unknown): Project {
   const ref = (key: string, kind: EntityKind) => { if (all.get(key) !== kind) fail("MISSING", `${kind} not found: ${key}`); };
   const mixes = new Map(p.mixers.map(m => [m.id, m]));
   if (p.mixers.filter(m => m.kind === "master").length !== 1) fail("INVALID", "exactly one master required");
+  mixerChannelNumbers(p.mixers);
   for (const m of p.mixers) {
+    if (m.kind === "master" && "fxChannel" in m) fail("INVALID", "Master is FX channel 0");
     if (m.kind === "master") { if (m.outputId !== "" || m.sends.length) fail("INVALID", "master cannot route onward"); }
     else ref(m.outputId, "mixer");
     for (const send of m.sends) { ref(send.targetId, "mixer"); if (mixes.get(send.targetId)?.kind !== "return") fail("INVALID", "sends require return target"); }

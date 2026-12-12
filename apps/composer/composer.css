@@ -140,3 +140,8 @@
 .arrangement-sections .arrangement-lane { min-height:28px; }
 .arrangement-section { position:absolute; z-index:2; top:2px; height:23px; padding:0 7px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left; color:#c7e5e1; border:1px solid #537b78; background:#304745; }
 .arrangement-section[aria-pressed="true"] { background:#426561; border-color:#a5cdc4; }
+
+.module-header-controls { display:flex; align-items:center; gap:9px; }
+.module-fx-channel { display:flex; align-items:center; gap:5px; color:#e9ca9d; font-size:11px; }
+.module-fx-channel input,.module-fx-channel output { box-sizing:border-box; width:45px; min-height:23px; padding:3px 4px; color:#ffead0; background:#664632; border:1px solid #9a7458; border-radius:3px; font-variant-numeric:tabular-nums; text-align:center; }
+.routing-number { color:#c2d4d1; font-size:10px; line-height:1; font-variant-numeric:tabular-nums; }
