@@ -380,26 +380,50 @@ function Composer({ initial }: { initial: State }) {
       setNotice(end === undefined ? "Playing from Playlist position." : "Looping the Playlist range.");
     });
   }
+  function choosePlaylistFit(apply: (choice: string) => Promise<void>) {
+    setQuickEdit({ kind: "choice", title: "Audio extends beyond the arrangement", label: "Placement",
+      choices: [{ value: "extend", label: "Extend the arrangement" }, { value: "trim", label: "Trim the clip at the arrangement end" }],
+      apply: value => invoke(() => apply(value)),
+    });
+  }
+  async function completePlaylistImport(placementId: string, warning?: string) {
+    await refresh();
+    setPlaylistId(placementId);
+    desktop.open("playlist");
+    setNotice(warning || "Audio placed in Playlist.");
+  }
   async function importAsset(assetId: string, playlist: boolean) {
     const start = selectionRange?.start ?? clip?.start ?? 0;
     const input = { assetId, projectId: p.id, expectedRevision: p.revision,
       ...(playlist ? { start, fxChannel: 0 } : {}) };
-    const result = await api(playlist ? "assets/playlist" : "assets/rack", input);
+    if (playlist) {
+      const place = async (fit?: string) => {
+        const result = await api("assets/playlist", { ...input, fit });
+        if (result.fitRequired) choosePlaylistFit(place);
+        else await completePlaylistImport(result.placementId, result.warning);
+      };
+      return place();
+    }
+    const result = await api("assets/rack", input);
     await refresh();
-    if (playlist) { setPlaylistId(result.placementId); desktop.open("playlist"); }
-    else { setSource(result.sourceId); setNote(""); desktop.open("rack"); }
-    setNotice(result.warning || (playlist ? "Audio placed in Playlist." : "Sample imported to Channel Rack."));
+    setSource(result.sourceId);
+    setNote("");
+    desktop.open("rack");
+    setNotice(result.warning || "Sample imported to Channel Rack.");
   }
   async function importAudio(file: File, start: number, mixerId: string, laneId?: string) {
     const query = new URLSearchParams({ name: file.name.replace(audioFileName, ""), format: file.name.match(audioFileName)?.[0] ?? "", start: String(start),
       mixerId, projectId: p.id, revision: String(p.revision) });
     if (laneId) query.set("laneId", laneId);
-    const response = await fetch(`/api/audio-clip?${query}`, { method: "POST", body: file });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.message);
-    await refresh();
-    setPlaylistId(result.placementId);
-    setNotice(result.warning || "Playlist audio ready.");
+    const place = async (fit?: string) => {
+      if (fit) query.set("fit", fit);
+      const response = await fetch(`/api/audio-clip?${query}`, { method: "POST", body: file });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message);
+      if (result.fitRequired) choosePlaylistFit(place);
+      else await completePlaylistImport(result.placementId, result.warning);
+    };
+    await place();
   }
   async function submitPlaylist(edits: Command[], label: string, placementId?: string) {
     if (stateRef.current.project.id !== p.id) throw new Error("The project changed. Reopen the Playlist menu.");

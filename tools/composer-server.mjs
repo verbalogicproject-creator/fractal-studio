@@ -472,33 +472,63 @@ async function importLibraryAsset(input, playlist) {
   if (!playlist) return importRackSample(bytes, { name, revision: input.expectedRevision, mode: "hit", numberFx: true });
   const numbers = mixerChannelNumbers(project.mixers);
   const mixerId = project.mixers.find(item => numbers.get(item.id) === input.fxChannel)?.id;
-  return importPlaylistWav(bytes, { name, projectId: input.projectId, revision: input.expectedRevision, start: input.start, mixerId, laneId: input.laneId });
+  return importPlaylistWav(bytes, { name, projectId: input.projectId, revision: input.expectedRevision, start: input.start, mixerId, laneId: input.laneId, fit: input.fit });
 }
 
 const assetTarget = { projectId: id, expectedRevision: num(0, Number.MAX_SAFE_INTEGER, true), assetId: str("^[a-f0-9]{64}$", 64) };
 const assetRack = object(assetTarget);
 const assetClip = { ...assetTarget, start: tick, fxChannel: num(0, MAX_FX_CHANNEL, true) };
-const assetPlaylist = union(object({ ...assetClip, laneId: id }), object(assetClip));
+const audioFit = choice("extend", "trim");
+const playlistImportShape = fields => union(
+  object({ ...fields, laneId: id, fit: audioFit }), object({ ...fields, fit: audioFit }),
+  object({ ...fields, laneId: id }), object(fields),
+);
+const assetPlaylist = playlistImportShape(assetClip);
 const assetBrowse = object({ group: choice("library", "project", "generated"), folder: str(undefined, 64), query: str(undefined, 200), offset: num(0, 1_000_000, true) });
 
-async function importPlaylistWav(bytes, { projectId, revision, start, mixerId, name, laneId }) {
+class PlaylistFitRequired extends Error {
+  constructor(sourceLength, availableLength) {
+    super("Audio extends beyond the arrangement.");
+    this.sourceLength = sourceLength;
+    this.availableLength = availableLength;
+  }
+}
+
+async function importPlaylistWav(bytes, { projectId, revision, start, mixerId, name, laneId, fit }) {
   const project = app.snapshot();
   if (!name || projectId !== project.id || revision !== project.revision || !Number.isSafeInteger(start) || start < 0 || start >= project.end ||
       !project.mixers.some(item => item.id === mixerId) || (laneId != null && !project.lanes.some(item => item.id === laneId))) {
     throw new Error("Playlist position, track or FX strip is unavailable");
   }
-  const { filename, sample } = await collectResidentWav(residentDirectory, bytes, undefined, maxPlaylistWavSeconds);
+  if (fit !== undefined) audioFit.parse(fit);
   const sourceBpm = project.tempo.findLast(item => item.tick <= start).bpm;
-  const sourceLength = Math.max(1, Math.ceil(sample.frames / sample.rate * sourceBpm * project.ppq / 60));
+  const availableLength = project.end - start;
+  let sourceLength;
+  let collected;
+  try {
+    collected = await collectResidentWav(residentDirectory, bytes, sample => {
+      sourceLength = Math.max(1, Math.ceil(sample.frames / sample.rate * sourceBpm * project.ppq / 60));
+      if (sourceLength > availableLength && !fit) throw new PlaylistFitRequired(sourceLength, availableLength);
+    }, maxPlaylistWavSeconds);
+  } catch (error) {
+    if (error instanceof PlaylistFitRequired) return { fitRequired: true, sourceLength: error.sourceLength, availableLength: error.availableLength };
+    throw error;
+  }
+  const { filename, sample } = collected;
   const mediaPath = `media/${filename}`, previous = project.media.find(item => item.path === mediaPath);
   const contentId = previous?.id ?? `media-${sample.sha256}`;
   const key = randomUUID(), placementId = `audio-${key}`, target = laneId ?? `lane-${key}`;
   const commands = [];
+  if (sourceLength > availableLength && fit === "extend") {
+    const end = barAt(project.meter, start + sourceLength - 1).end;
+    const { tempo, meter, sections, loop } = project;
+    commands.push({ type: "timeline.set", args: { tempo, meter, sections, loop, end } });
+  }
   if (!previous) commands.push({ type: "media.add", args: { id: contentId, path: mediaPath, sha256: sample.sha256,
     availability: "available", licence: "user-supplied", provenance: name } });
   if (laneId == null) commands.push({ type: "lane.add", args: { id: target, name } });
   commands.push({ type: "placement.add", args: { id: placementId, laneId: target, kind: "audio", contentId, start,
-    duration: Math.min(sourceLength, project.end - start), offset: 0, audio: { mixerId, sourceBpm, sourceLength } } });
+    duration: fit === "extend" ? sourceLength : Math.min(sourceLength, availableLength), offset: 0, audio: { mixerId, sourceBpm, sourceLength } } });
   await releaseTouch();
   if (native && !native.dead) { nativeStatus = await native.send("pause"); preparedRevision = -1; }
   const receipt = await app.execute({ projectId: project.id, expectedRevision: revision, key: `import-${key}`,
@@ -709,18 +739,18 @@ function composerTools() {
       tool("assets.list", "Browse or search the local Assets Browser. Pass an empty folder ID to browse its root.", assetBrowse,
         input => assetLibrary.list(input, current()), true),
       tool("assets.import_rack", "Collect a library sample and add it as a one-shot rack instrument.", assetRack, input => importLibraryAsset(input, false)),
-      tool("assets.place", "Collect a library sample and place it in the Playlist.", assetPlaylist, input => importLibraryAsset(input, true)),
+      tool("assets.place", "Collect a library sample and place it in the Playlist. If fitRequired, retry with fit extend or trim.", assetPlaylist, input => importLibraryAsset(input, true)),
     ] : []),
-    ...(values.samples ? [tool("media.import", "Import WAV, AIFF or MP3 from the project media-inbox at a Playlist tick on a numbered FX strip. Supply a lane ID to use an existing track.",
-      union(object({ ...mediaImport, laneId: id }), object(mediaImport)), async input => {
-        const { file, fxChannel, start, projectId, expectedRevision, laneId } = input;
+    ...(values.samples ? [tool("media.import", "Import WAV, AIFF or MP3 from the project media-inbox at a Playlist tick on a numbered FX strip. Supply a lane ID to use an existing track. If fitRequired, retry with fit extend or trim.",
+      playlistImportShape(mediaImport), async input => {
+        const { file, fxChannel, start, projectId, expectedRevision, laneId, fit } = input;
         const project = current(), numbers = mixerChannelNumbers(project.mixers);
         const mixerId = project.mixers.find(item => numbers.get(item.id) === fxChannel)?.id;
         const extension = extname(file);
         inputAudioFormat(extension);
         const bytes = await convertAudioUpload(await readMcpInbox(file, extension.toLowerCase(), maxResidentWavBytes), extension);
         return importPlaylistWav(bytes, {
-          projectId, revision: expectedRevision, start, mixerId, laneId, name: basename(file, extension).trim().slice(0, 120) || "Audio clip",
+          projectId, revision: expectedRevision, start, mixerId, laneId, fit, name: basename(file, extension).trim().slice(0, 120) || "Audio clip",
         });
       })] : []),
   ];
@@ -773,6 +803,7 @@ async function handle(request, response) {
       const input = {
         projectId: url.searchParams.get("projectId") ?? app.snapshot().id, revision: Number(url.searchParams.get("revision")),
         start: Number(url.searchParams.get("start")), mixerId: url.searchParams.get("mixerId"), laneId: url.searchParams.get("laneId"),
+        fit: url.searchParams.get("fit") ?? undefined,
         name: (url.searchParams.get("name") || "WAV clip").trim().slice(0, 120),
       };
       return json(response, 200, await importPlaylistWav(bytes, input));
