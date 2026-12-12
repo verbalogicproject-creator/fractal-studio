@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5186 --strictPort",
     "build": "tsc --noEmit && vite build",
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test test/*.test.ts",
+    "test:browser": "node test/browser-journey.mjs"
   },
   "dependencies": {
     "react": "19.3.0",
@@ -17,6 +18,7 @@
     "@types/react-dom": "19.3.0",
     "typescript": "7.0.2",
     "vite": "8.3.1",
-    "tsx": "4.23.15"
+    "tsx": "4.23.15",
+    "playwright-core": "1.63.0"
   }
 }
