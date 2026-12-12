@@ -1,4 +1,4 @@
-import { array, bool, choice, duration, fail, id, jsonData, num, object, str, tick, type Infer } from "./schema.ts";
+import { union, array, bool, choice, duration, fail, id, jsonData, num, object, str, tick, type Infer } from "./schema.ts";
 
 export const FORMAT_VERSION = 1;
 export const PPQ = 960;
@@ -11,10 +11,15 @@ export const noteSchema = object({ id, sourceId: id, start: tick, duration, pitc
 export const sourceSchema = object({ id, name: str(), mixerId: id, instrument: moduleSchema });
 export const patternSchema = object({ id, name: str(), length: duration, notes: array(noteSchema) });
 export const targetSchema = object({ instanceId: id, parameterId: id });
+export const automationPointSchema = union(
+  object({ tick, values: array(num(0, 1), 2), tension: num(-1, 1) }),
+  object({ tick, values: array(num(0, 1), 2) }),
+);
+export type AutomationPoint = { tick: number; values: number[]; tension?: number };
 export const automationSchema = object({
   id, name: str(), length: duration, mode: choice("read", "touch"),
   targets: array(targetSchema, 2),
-  points: array(object({ tick, values: array(num(0, 1), 2) })),
+  points: array(automationPointSchema),
 });
 const mixerSchema = object({
   id, name: str(), kind: choice("channel", "group", "return", "master"),

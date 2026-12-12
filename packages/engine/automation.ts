@@ -1,4 +1,4 @@
-import { PPQ, type Project } from "../project/src/model.ts";
+import { PPQ, type Project, type AutomationPoint } from "../project/src/model.ts";
 
 export const automationGrid = 4;
 const sampleRate = 48000;
@@ -22,7 +22,24 @@ export function tickAtFrame(tempo: Project["tempo"], frame: number, endTick: num
   return lo;
 }
 
-type Point = Project["automation"][number]["points"][number];
+type Point = AutomationPoint;
+
+function withTension(point: Point, tension = 0): Point {
+  return tension === 0 ? { tick: point.tick, values: point.values } : { ...point, tension };
+}
+
+// The exponential segment can be split at any tick by scaling its tension
+// to each subsegment's share of the original duration.
+export function splitAutomationPoint(points: readonly Point[], tick: number, fallback: number[]): Point[] {
+  const right = points.findIndex(point => point.tick >= tick);
+  if (right >= 0 && points[right].tick === tick) return [...points];
+  const point: Point = { tick, values: curveValue(points, tick, fallback) };
+  if (right === 0) return [point, ...points];
+  if (right < 0) return [...points, point];
+  const left = points[right - 1], tension = left.tension ?? 0;
+  const fraction = (tick - left.tick) / (points[right].tick - left.tick);
+  return [...points.slice(0, right - 1), withTension(left, tension * fraction), withTension(point, tension * (1 - fraction)), ...points.slice(right)];
+}
 
 export function curveValue(points: readonly Point[], tick: number, fallback: number[]) {
   if (!points.length) return fallback;
@@ -35,16 +52,21 @@ export function curveValue(points: readonly Point[], tick: number, fallback: num
   const right = points[lo], left = points[Math.max(0, lo - 1)];
   if (left === right || tick >= right.tick) return right.values;
   const fraction = (tick - left.tick) / (right.tick - left.tick);
-  return left.values.map((value, axis) => value + (right.values[axis] - value) * fraction);
+  const bend = (left.tension ?? 0) * 4;
+  const position = Math.abs(bend) < 1e-8 ? fraction : Math.expm1(bend * fraction) / Math.expm1(bend);
+  return left.values.map((value, axis) => value + (right.values[axis] - value) * position);
 }
 
 export function replaceTouch(points: Point[], recorded: Point[], start: number, end: number, fallback: number[]) {
   if (!recorded.length) return points;
   const first = recorded[0].tick, last = recorded.at(-1)!.tick;
-  const kept = new Map(points.filter(point => point.tick < first || point.tick > last).map(point => [point.tick, point]));
-  for (const tick of [first - automationGrid, last + automationGrid]) {
-    if (tick >= start && tick <= end && !kept.has(tick)) kept.set(tick, { tick, values: curveValue(points, tick, fallback) });
-  }
-  for (const point of recorded) kept.set(point.tick, point);
-  return [...kept.values()].sort((a, b) => a.tick - b.tick);
+  const guardStart = first - automationGrid, guardEnd = last + automationGrid;
+  let original = points;
+  if (guardStart >= start) original = splitAutomationPoint(original, guardStart, fallback);
+  if (guardEnd <= end) original = splitAutomationPoint(original, guardEnd, fallback);
+  return [
+    ...original.filter(point => point.tick < first).map(point => point.tick === guardStart ? withTension(point) : point),
+    ...recorded,
+    ...original.filter(point => point.tick > last),
+  ];
 }

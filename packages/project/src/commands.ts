@@ -1,5 +1,5 @@
 import { array, bool, choice, fail, id, jsonData, num, object, str, tick, duration, type Schema, type Infer } from "./schema.ts";
-import { automationSchema, moduleSchema, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
+import { automationPointSchema, automationSchema, moduleSchema, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
 
 function find<T extends { id: string }>(items: T[], key: string): T {
   return items.find(x => x.id === key) ?? fail("MISSING", `entity not found: ${key}`);
@@ -126,7 +126,7 @@ export const commands = {
   }),
   "automation.add": define("Create one/two-axis automation content", automationSchema, "project", null, (p, a) => add(p.automation, a)),
   "automation.mode": define("Set the automation clip to Read or Touch", object({ automationId: id, mode: choice("read", "touch") }), "automation", "automationId", (p, a) => { find(p.automation, a.automationId).mode = a.mode; }),
-  "automation.points": define("Edit paired automation points atomically", object({ automationId: id, points: array(object({ tick, values: array(num(0, 1), 2) })) }), "automation", "automationId", (p, a) => { find(p.automation, a.automationId).points = a.points; }),
+  "automation.points": define("Edit paired automation points atomically", object({ automationId: id, points: array(automationPointSchema) }), "automation", "automationId", (p, a) => { find(p.automation, a.automationId).points = a.points; }),
   "automation.make_unique": define("Fork automation content independently of notes", object({ placementId: id, automationId: id }), "placement", "placementId", (p, a) => {
     const clip = find(p.placements, a.placementId);
     if (clip.kind !== "automation") fail("UNAVAILABLE", "placement is not automation");

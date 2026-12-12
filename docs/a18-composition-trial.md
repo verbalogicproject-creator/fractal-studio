@@ -36,3 +36,26 @@ with RealtimeSanitizer and allocation/mutex negative controls.
 Human PulseAudio listening and the owner's full composition trial are the
 remaining acceptance steps for this workload. Full module admission, Windows,
 production Wavetable and other effects follow their separate gates.
+
+
+## Playlist and curve editor preview
+
+Open `http://127.0.0.1:5206`. The Playlist shows MIDI notes and actual
+automation curves in the clips. Drag the ruler to select bars, then use a
+module control's right-click menu to create automation there. Without a
+range, the selected pattern determines placement. An overlapping clip for
+the same target opens its existing editor. Drag the clip body to move it and
+its edges to trim it. Repeat linked makes a shared copy and Make unique
+forks its content.
+
+Double-click a clip to open its editor. In Automation, double-click the graph
+to add a point, drag a point to edit it, and drag the diamond to bend its
+outgoing segment. Snap and Zoom control the grid, and the scale displays the
+selected parameter's units. Touch edits the visible clip. Existing projects
+keep their linear curves. The piano roll follows window size and keeps its
+pitch labels and time ruler aligned.
+
+The disposable browser trial verified range placement, clip editing, curve
+and Touch updates, native WAV differences with tension, save/reopen and
+piano-roll resizing. Listening WAV and desktop screenshots are in
+`~/Downloads/Fractal-Playlist-Automation/`.

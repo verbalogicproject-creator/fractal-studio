@@ -1,4 +1,4 @@
-.composer-app button,.composer-app input,.composer-app select{font:inherit}.composer-app button,.composer-app a{border:1px solid #454b4c;border-radius:3px;padding:5px 9px;background:#303536;color:#eee4cf;text-decoration:none}.composer-app button:disabled{opacity:.4}.composer-app button:hover:enabled{background:#444b49}.composer-app .toolbar-spacer{flex:1}.composer-app .workspace-toolbar{gap:6px;overflow:auto}.composer-panel{padding:14px;min-width:300px}.composer-panel h2{font-size:16px;margin:0 0 12px}.composer-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0}.composer-actions input{width:65px;background:#171c1d;color:#eee;border:1px solid #545b58;padding:5px}.composer-clips{display:flex;gap:5px;overflow:auto;padding-bottom:8px}.composer-clips button{min-width:95px;display:grid;gap:8px;text-align:left;border-top:3px solid #bd9e62}.composer-app .selected{outline:2px solid #dcc180}.composer-app .rack-row{grid-template-columns:120px minmax(240px,1fr)}.composer-app .step-grid .step{padding:0;min-width:12px}.composer-roll{height:265px;overflow:auto;border:1px solid #4a5150;scrollbar-gutter:stable}.composer-pitch-row{height:22px;display:flex;min-width:540px}.composer-pitch-row>span{width:50px;flex-shrink:0;font-size:10px;text-align:right;padding:2px 6px;background:#353b3c;border-bottom:1px solid #202425}.composer-note-lane{flex:1;position:relative;background:repeating-linear-gradient(to right,#202526 0,#202526 calc(6.25% - 1px),#343b3b calc(6.25% - 1px),#343b3b 6.25%);border-bottom:1px solid #303636;cursor:crosshair}.composer-note-lane button{position:absolute;height:19px;font-size:9px;padding:0!important;overflow:hidden;background:#a48f59!important;color:#101714!important;border:0!important}.composer-note-fields{display:flex;flex-wrap:wrap;gap:6px;align-items:end;margin-top:10px}.composer-note-fields label{display:grid;gap:3px;font-size:11px}.composer-note-fields input{width:70px;background:#171c1d;border:1px solid #485050;padding:4px;color:#eee}.composer-mixer{display:flex;align-items:center;gap:14px;border-bottom:1px solid #434a49;padding:12px 0}.composer-mixer strong{width:85px}.composer-mixer label{display:grid;gap:5px}.composer-modal{position:fixed;inset:0;z-index:10000;display:grid;place-items:center;background:#000a;padding:20px}.composer-module{background:#262a2d;max-width:100%;max-height:95vh;overflow:auto;border:1px solid #636861;box-shadow:0 18px 80px #0009;width:1040px}.composer-module>header{display:flex;justify-content:space-between;align-items:center;padding:9px 15px;border-bottom:1px solid #535851;background:#393e40}.composer-module .pf{width:100%;box-sizing:border-box}.composer-app .bottom-status{gap:20px}.composer-app .desktop-shell{flex:1;min-height:0}.composer-app .transport{gap:8px}.composer-app .transport output{font-variant-numeric:tabular-nums;min-width:60px}@media(max-width:1000px){.composer-app .project-heading{display:none}.composer-app .brand{min-width:130px}.composer-app .subtitle{font-size:8px}.composer-app .topbar{flex-wrap:wrap;height:auto;min-height:70px}.composer-modal{padding:5px}}
+.composer-app button,.composer-app input,.composer-app select{font:inherit}.composer-app button,.composer-app a{border:1px solid #454b4c;border-radius:3px;padding:5px 9px;background:#303536;color:#eee4cf;text-decoration:none}.composer-app button:disabled{opacity:.4}.composer-app button:hover:enabled{background:#444b49}.composer-app .toolbar-spacer{flex:1}.composer-app .workspace-toolbar{gap:6px;overflow:auto}.composer-panel{padding:14px;min-width:300px}.composer-panel h2{font-size:16px;margin:0 0 12px}.composer-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0}.composer-actions input{width:65px;background:#171c1d;color:#eee;border:1px solid #545b58;padding:5px}.composer-app .selected{outline:2px solid #dcc180}.composer-app .rack-row{grid-template-columns:120px minmax(240px,1fr)}.composer-app .step-grid .step{padding:0;min-width:12px}.composer-roll{overflow:auto;border:1px solid #4a5150;scrollbar-gutter:stable}.composer-pitch-row{height:22px;display:flex;min-width:540px}.composer-pitch-row>span{width:50px;flex-shrink:0;font-size:10px;text-align:right;padding:2px 6px;background:#353b3c;border-bottom:1px solid #202425}.composer-note-lane{flex:1;position:relative;background:repeating-linear-gradient(to right,#202526 0,#202526 calc(6.25% - 1px),#343b3b calc(6.25% - 1px),#343b3b 6.25%);border-bottom:1px solid #303636;cursor:crosshair}.composer-note-lane button{position:absolute;height:19px;font-size:9px;padding:0!important;overflow:hidden;background:#a48f59!important;color:#101714!important;border:0!important}.composer-note-fields{display:flex;flex-wrap:wrap;gap:6px;align-items:end;margin-top:10px}.composer-note-fields label{display:grid;gap:3px;font-size:11px}.composer-note-fields input{width:70px;background:#171c1d;border:1px solid #485050;padding:4px;color:#eee}.composer-mixer{display:flex;align-items:center;gap:14px;border-bottom:1px solid #434a49;padding:12px 0}.composer-mixer strong{width:85px}.composer-mixer label{display:grid;gap:5px}.composer-modal{position:fixed;inset:0;z-index:10000;display:grid;place-items:center;background:#000a;padding:20px}.composer-module{background:#262a2d;max-width:100%;max-height:95vh;overflow:auto;border:1px solid #636861;box-shadow:0 18px 80px #0009;width:1040px}.composer-module>header{display:flex;justify-content:space-between;align-items:center;padding:9px 15px;border-bottom:1px solid #535851;background:#393e40}.composer-module .pf{width:100%;box-sizing:border-box}.composer-app .bottom-status{gap:20px}.composer-app .desktop-shell{flex:1;min-height:0}.composer-app .transport{gap:8px}.composer-app .transport output{font-variant-numeric:tabular-nums;min-width:60px}@media(max-width:1000px){.composer-app .project-heading{display:none}.composer-app .brand{min-width:130px}.composer-app .subtitle{font-size:8px}.composer-app .topbar{flex-wrap:wrap;height:auto;min-height:70px}.composer-modal{padding:5px}}
 
 .composition-menu { position: fixed; z-index: 10001; width: 230px; display: grid; padding: 5px; gap: 2px; background: #252b2d; border: 1px solid #656e6c; border-radius: 4px; box-shadow: 0 8px 26px #0008; }
 .composition-menu-title { color: #b9c4c2; padding: 4px 7px; }
@@ -12,9 +12,99 @@
 .kick-curve-editor input[type=number] { width: 78px; }
 .kick-curve-editor [aria-pressed=true] { border-color: #e8bc71; }
 
-.composer-automation-grid { display:block; width:100%; height:200px; margin-top:12px; background:#181f20; border:1px solid #495353; cursor:crosshair; }
-.composer-automation-grid circle { cursor:pointer; }
-.composer-automation-grid circle:focus-visible { stroke:#fff; stroke-width:2; }
+
+
+
 
 .composer-toolbar-form { margin:0; padding:7px 14px; background:#21292b; border-bottom:1px solid #454e50; }
 .composer-toolbar-form input:not([type=number]) { width:170px; }
+
+/* Shared musical rulers in the arrangement, curve editor, and piano roll. */
+.composer-app {
+  --timeline-label: #aebdc0;
+  --timeline-line: #738d9429;
+  --timeline-bar: #829a9f59;
+  --timeline-deep: #192226;
+  --timeline-head: #29373d;
+  --timeline-ruler-height: 24px;
+  --track-name-width: 135px;
+  --pitch-width: 54px;
+}
+.composer-app :is(.window-playlist,.window-automation,.window-piano) .window-content { display:flex; overflow:hidden; }
+.arrangement,.composer-automation,.composer-piano { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; }
+.timeline-tools { flex:none; display:flex; align-items:center; gap:7px 12px; flex-wrap:wrap; padding:7px 10px; background:#242e33; border-bottom:1px solid #38454a; font-size:11px; }
+.timeline-tools label { display:flex; align-items:center; gap:5px; color:#d0dbd8; }
+.timeline-tools select,.timeline-tools input { padding:3px 5px; color:#e2eae7; background:#192327; border:1px solid #48575d; border-radius:3px; }
+.timeline-tools button { padding:4px 7px; }
+.timeline-range-label { margin-left:auto; color:#acc5c5; }
+.timeline-scroll,.automation-scroll,.composer-app .composer-roll { flex:1; min-height:0; min-width:0; overflow:auto; scrollbar-gutter:stable; background:var(--timeline-deep); }
+.arrangement-content { min-width:325px; min-height:100%; }
+.arrangement-row { display:grid; grid-template-columns:var(--track-name-width) minmax(0,1fr); }
+.arrangement-ruler { position:sticky; top:0; z-index:5; background:var(--timeline-head); height:var(--timeline-ruler-height); }
+.arrangement-time,.arrangement-lane { position:relative; min-width:0; }
+.arrangement-time { touch-action:none; cursor:col-resize; }
+.arrangement-lane { border-bottom:1px solid #465960; }
+.arrangement-lane-name { position:sticky; left:0; z-index:3; display:flex; align-items:center; overflow:hidden; padding:0 8px; font-size:10px; line-height:1.15; color:#c0cdce; background:#29353a; border-right:1px solid #425359; border-bottom:1px solid #465960; }
+.arrangement-empty,.composer-automation > p { padding:10px; color:var(--timeline-label); }
+.timeline-marks { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+.timeline-marks span { position:absolute; inset-block:0; width:0; border-left:1px solid var(--timeline-line); }
+.timeline-marks .time-division { opacity:.43; }
+.timeline-marks .time-bar { border-color:var(--timeline-bar); }
+.time-labels span { padding:4px 0 0 4px; white-space:nowrap; width:auto; max-width:40px; overflow:hidden; font-variant-numeric:tabular-nums; font-size:10px; color:var(--timeline-label); }
+.time-labels .time-bar { font-weight:650; color:#e3eae7; }
+.time-labels .time-division { border-color:transparent; }
+.timeline-selection { position:absolute; inset-block:0; pointer-events:none; background:#91d7ce20; border-inline:1px solid #80c8b867; }
+.timeline-playhead { position:absolute; inset-block:0; width:1px; background:#e4c68b; z-index:4; pointer-events:none; }
+.playlist-clip { position:absolute; height:57px; overflow:hidden; box-sizing:border-box; display:flex; flex-direction:column; isolation:isolate; touch-action:none; user-select:none; cursor:grab; border:1px solid #927749; border-radius:4px; background:#4a4131; color:#f6d58f; }
+.playlist-clip.clip-automation { background:#29433f; color:#a7e7d5; border-color:#507b6d; }
+.playlist-clip.clip-audio { background:#353e53; color:#b8cbed; border-color:#616e9b; }
+.playlist-clip.clip-selected,.playlist-clip:focus-visible { outline:2px solid #ebd8a8; outline-offset:-2px; z-index:2; }
+.playlist-clip-label { flex:none; min-height:15px; padding:1px 7px; font-size:10px; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; color:#f5e9cc; background:#13171a38; }
+.playlist-clip-content { flex:1; width:100%; min-height:0; pointer-events:none; }
+.playlist-midi-note { stroke:#f2d296; stroke-width:2.5; }
+.trim-handle { z-index:1; position:absolute; inset-block:15px 0; width:min(6px,25%); cursor:ew-resize; }
+.trim-handle[data-edge="left"] { left:0; }
+.trim-handle[data-edge="right"] { right:0; }
+.trim-handle:hover { background:#fff4; }
+.composer-piano .composer-roll { border:0; }
+.composer-roll-content { min-width:100%; position:relative; }
+.piano-roll-ruler,.composer-app .composer-pitch-row { display:grid; grid-template-columns:var(--pitch-width) minmax(0,1fr); min-width:0; }
+.piano-roll-ruler { position:sticky; top:0; z-index:4; height:var(--timeline-ruler-height); background:var(--timeline-head); }
+.piano-roll-ruler > div { position:relative; }
+.piano-roll-ruler > span,.composer-app .composer-pitch-row > span { position:sticky; left:0; width:auto; z-index:3; padding:3px 7px; text-align:right; background:#344347; color:#dbe5df; border-right:1px solid #4d5b61; }
+.composer-app .composer-pitch-row.pitch-sharp > span { background:#222c32; color:#adbdc3; }
+.composer-app .composer-note-lane { background:none; }
+.composer-app .pitch-sharp .composer-note-lane { background:#0d15172e; }
+.piano-time-grid { position:absolute; left:var(--pitch-width); right:0; top:var(--timeline-ruler-height); bottom:0; pointer-events:none; }
+.composer-app .composer-piano .composer-note-fields { margin:0; padding:6px 10px; background:#242e33; border-top:1px solid #38454a; max-height:42%; overflow:auto; }
+.automation-chart { display:grid; grid-template-columns:57px minmax(0,1fr); grid-template-rows:var(--timeline-ruler-height) minmax(125px,1fr); height:100%; min-width:300px; }
+.automation-ruler { background:var(--timeline-head); position:relative; }
+.automation-scale,.automation-units { position:sticky; left:0; z-index:4; background:#243237; color:#cbd9d9; border-right:1px solid #4b6066; text-align:right; padding:3px 6px; font-size:10px; }
+.automation-scale span { position:absolute; right:7px; transform:translateY(-50%); font-variant-numeric:tabular-nums; }
+.automation-scale span:first-child { transform:none; }
+.automation-scale span:last-child { transform:translateY(-100%); }
+.automation-grid { position:relative; margin-inline:7px; background:repeating-linear-gradient(to bottom, transparent 0, transparent calc(25% - 1px), #4f696e55 calc(25% - 1px), #4f696e55 25%); cursor:crosshair; touch-action:none; }
+.automation-ruler { margin-inline:7px; }
+.automation-grid > svg { width:100%; height:100%; pointer-events:none; position:absolute; inset:0; overflow:visible; }
+.composer-app .automation-grid button { position:absolute; z-index:2; display:block; padding:0; width:11px; height:11px; min-width:0; min-height:0; border:1px solid #172125; border-radius:50%; background:currentColor; transform:translate(-50%,-50%); cursor:grab; touch-action:none; }
+.composer-app .automation-grid button:focus-visible,.composer-app .automation-grid button.active { outline:2px solid #f3e8c5; outline-offset:1px; z-index:3; }
+.composer-app .automation-grid .automation-tension { border-radius:1px; width:8px; height:8px; background:#d9c188; transform:translate(-50%,-50%) rotate(45deg); cursor:ns-resize; }
+.automation-fields { max-height:36%; overflow:auto; border-top:1px solid #38454a; }
+.automation-fields input { width:66px; }
+.automation-picker select { max-width:235px; }
+
+.arrangement-content { display:flex; flex-direction:column; }
+.arrangement-row { flex:none; }
+.arrangement-filler { min-height:64px; flex:1; }
+.arrangement-filler .arrangement-lane,.arrangement-filler .arrangement-lane-name {
+  background-image:repeating-linear-gradient(to bottom,transparent 0,transparent 63px,#40535a55 63px,#40535a55 64px);
+}
+.composer-app .composer-note-lane button { min-height:0; height:18px; top:2px; }
+.composer-app.studio-app { display:flex; flex-direction:column; }
+.composer-app > .topbar { min-height:59px; flex-shrink:0; }
+.composer-app > .workspace-toolbar { min-height:41px; flex-shrink:0; }
+.composer-app > .composer-toolbar-form { flex-shrink:0; }
+.composer-app > .bottom-status { min-height:28px; flex-shrink:0; }
+@media(max-width:1000px) {
+  .composer-app > .topbar { min-height:70px; }
+}

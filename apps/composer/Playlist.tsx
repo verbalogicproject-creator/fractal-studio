@@ -1,0 +1,223 @@
+import React, { useMemo, useRef, useState } from "react";
+import type { Command } from "../../packages/project/src/commands.ts";
+import type { Project } from "../../packages/project/src/model.ts";
+import { barAt, snapTick } from "../../packages/engine/musical-grid.ts";
+import { beyondSlop } from "../../packages/engine/music/grid.ts";
+import { TimeMarks, automationPaths, curveColors, useTimeMarks, useWidth, type Placement, type TimeRange } from "./Timeline.tsx";
+
+type Action = { label: string; run: () => void; disabled?: boolean };
+type Menu = (title: string, actions: Action[]) => React.HTMLAttributes<HTMLElement>;
+type Drag = { clip: Placement; mode: "move" | "left" | "right"; x: number; width: number; active: boolean };
+type RangeDrag = { anchor: number; previous: TimeRange | undefined };
+
+const uid = (prefix: string) => `${prefix}-${crypto.randomUUID()}`;
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+function ClipPreview({ project, clip }: { project: Project; clip: Placement }) {
+  const shape = useMemo(() => {
+    if (clip.kind === "automation") {
+      const curve = project.automation.find(curve => curve.id === clip.contentId)!;
+      return { paths: automationPaths(curve.points, clip.offset, clip.duration, curve.targets.length) };
+    }
+    if (clip.kind === "pattern") {
+      const notes = project.patterns.find(pattern => pattern.id === clip.contentId)!.notes.filter(
+        note => note.start < clip.offset + clip.duration && note.start + note.duration > clip.offset,
+      );
+      const pitches = notes.map(note => note.pitch);
+      const minPitch = Math.min(...pitches), maxPitch = Math.max(...pitches);
+      return { notes: notes.map(note => ({
+        id: note.id, x: Math.max(0, note.start - clip.offset) / clip.duration * 1000,
+        end: Math.min(clip.duration, note.start + note.duration - clip.offset) / clip.duration * 1000,
+        y: 90 - (note.pitch - minPitch + .5) / (maxPitch - minPitch + 1) * 80,
+      })) };
+    }
+    return {};
+  }, [project, clip.contentId, clip.duration, clip.offset, clip.kind]);
+  return <svg aria-hidden="true" className="playlist-clip-content" viewBox="0 0 1000 100" preserveAspectRatio="none">
+    {shape.notes?.map(note => <line key={note.id} x1={note.x} x2={note.end} y1={note.y} y2={note.y}
+      className="playlist-midi-note" vectorEffect="non-scaling-stroke"/>)}
+    {shape.paths?.map((path, axis) => <g key={axis}>
+      <path d={`${path} L1000 100 H0 Z`} fill={curveColors[axis]} opacity=".16"/>
+      <path d={path} stroke={curveColors[axis]} fill="none" strokeWidth="1.5" vectorEffect="non-scaling-stroke"/>
+    </g>)}
+  </svg>;
+}
+
+export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing }: {
+  project: Project; chosenId?: string; range?: TimeRange; busy: boolean;
+  onRange: (range?: TimeRange) => void; select: (clip: Placement) => void; open: (clip: Placement) => void;
+  submit: (commands: Command[], label: string) => void; menu: Menu; playTick: number; playing: boolean;
+}) {
+  const [zoom, setZoom] = useState(1), [snap, setSnap] = useState(1), [draft, setDraft] = useState<Placement>();
+  const [ruler, rulerWidth] = useWidth<HTMLDivElement>();
+  const drag = useRef<Drag>(null), rangeDrag = useRef<RangeDrag>(null), moved = useRef(false);
+  const marks = useTimeMarks(project.meter, 0, project.end, rulerWidth);
+  const position = (tick: number) => `${tick / project.end * 100}%`;
+  const selected = project.placements.find(clip => clip.id === chosenId);
+  const lanePlacements = useMemo(() => project.lanes.map(lane => {
+    const ends: number[] = [];
+    const clips = project.placements.filter(item => item.laneId === lane.id).sort((a, b) => a.start - b.start).map(clip => {
+      const available = ends.findIndex(end => end <= clip.start);
+      const row = available === -1 ? ends.length : available;
+      ends[row] = clip.start + clip.duration;
+      return { clip, row };
+    });
+    return { ...lane, clips, rows: Math.max(1, ends.length) };
+  }), [project]);
+  const tickAt = (x: number, box: DOMRect) => clamp(Math.round((x - box.left) * project.end / box.width), 0, project.end);
+  function selectBars(a: number, b: number) {
+    const first = barAt(project.meter, Math.min(a, b, project.end - 1));
+    const last = barAt(project.meter, Math.min(Math.max(a, b), project.end - 1));
+    onRange({ start: first.start, end: Math.min(last.end, project.end) });
+  }
+
+  function nameOf(clip: Placement) {
+    if (clip.kind === "pattern") return project.patterns.find(item => item.id === clip.contentId)!.name;
+    if (clip.kind === "automation") return project.automation.find(item => item.id === clip.contentId)!.name;
+    return project.media.find(item => item.id === clip.contentId)?.path.split("/").at(-1) ?? "Audio";
+  }
+  function modify(gesture: Drag, clientX: number) {
+    const { clip, mode } = gesture;
+    const delta = Math.round((clientX - gesture.x) * project.end / gesture.width);
+    const aligned = (tick: number) => snap ? snapTick(project.meter, Math.max(0, tick), snap) : tick;
+    if (mode === "move") return { ...clip, start: clamp(aligned(clip.start + delta), 0, project.end - clip.duration) };
+    const end = clip.start + clip.duration;
+    if (mode === "left") {
+      const start = clamp(aligned(clip.start + delta), Math.max(0, clip.start - clip.offset), end - 1);
+      return { ...clip, start, offset: clip.offset + start - clip.start, duration: end - start };
+    }
+    const content = clip.kind === "pattern" ? project.patterns.find(item => item.id === clip.contentId)
+      : project.automation.find(item => item.id === clip.contentId);
+    const maxEnd = Math.min(project.end, content ? clip.start + content.length - clip.offset : end);
+    return { ...clip, duration: clamp(aligned(end + delta), clip.start + 1, maxEnd) - clip.start };
+  }
+  function commitClip(next: Placement, label: string) {
+    submit([{ type: "placement.edit", args: { placementId: next.id, laneId: next.laneId, start: next.start, duration: next.duration, offset: next.offset } }], label);
+  }
+  function repeat(clip: Placement) {
+    submit([{ type: "placement.add", args: { ...clip, id: uid("clip"), start: clip.start + clip.duration } }], "Repeat linked");
+  }
+  function unique(clip: Placement) {
+    if (clip.kind === "automation") submit([{ type: "automation.make_unique", args: { placementId: clip.id, automationId: uid("automation") } }], "Make automation unique");
+    else if (clip.kind === "pattern") submit([{ type: "pattern.make_unique", args: {
+      placementId: clip.id, patternId: uid("pattern"), noteIds: project.patterns.find(item => item.id === clip.contentId)!.notes.map(() => uid("note")),
+    } }], "Make pattern unique");
+  }
+
+  return <div className="arrangement">
+    <div className="timeline-tools">
+      <label>Zoom <select aria-label="Playlist zoom" value={zoom} onChange={event => setZoom(Number(event.target.value))}>
+        <option value={1}>Fit</option><option value={2}>2×</option><option value={4}>4×</option><option value={8}>8×</option>
+      </select></label>
+      <label>Snap <select aria-label="Playlist snap" value={snap} onChange={event => setSnap(Number(event.target.value))}>
+        <option value={1}>Beat</option><option value={4}>¼ beat</option><option value={0}>Off</option>
+      </select></label>
+      <button disabled={busy || !selected || selected.kind === "audio"} onClick={() => selected && unique(selected)}>Make unique</button>
+      <button disabled={busy || !selected || selected.start + selected.duration * 2 > project.end} onClick={() => selected && repeat(selected)}>Repeat linked</button>
+      <span className="timeline-range-label">{range ? `Bars ${barAt(project.meter, range.start).number}–${barAt(project.meter, range.end - 1).number}` : "Drag ruler to select bars"}</span>
+      {range && <button onClick={() => onRange()}>Clear range</button>}
+    </div>
+    <div className="timeline-scroll">
+      <div className="arrangement-content" style={{ width: `${zoom * 100}%` }}>
+        <div className="arrangement-row arrangement-ruler">
+          <div className="arrangement-lane-name">Track</div>
+          <div ref={ruler} role="button" tabIndex={0} className="arrangement-time" aria-label="Playlist bar ruler. Drag or use arrow keys to select bars."
+            onPointerDown={event => {
+              if (event.button !== 0) return;
+              const tick = tickAt(event.clientX, event.currentTarget.getBoundingClientRect());
+              rangeDrag.current = { anchor: event.shiftKey && range ? range.start : tick, previous: range };
+              event.currentTarget.setPointerCapture(event.pointerId);
+              selectBars(rangeDrag.current.anchor, tick);
+            }}
+            onPointerMove={event => {
+              if (rangeDrag.current) selectBars(rangeDrag.current.anchor, tickAt(event.clientX, event.currentTarget.getBoundingClientRect()));
+            }}
+            onPointerUp={() => { rangeDrag.current = null; }}
+            onPointerCancel={() => { if (rangeDrag.current) onRange(rangeDrag.current.previous); rangeDrag.current = null; }}
+            onKeyDown={event => {
+              if (event.key === "Escape") { onRange(); return; }
+              if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+              event.preventDefault();
+              const here = range?.start ?? selected?.start ?? 0;
+              const current = barAt(project.meter, here);
+              const tick = event.key === "ArrowLeft" ? Math.max(0, current.start - 1) : Math.min(project.end - 1, current.end);
+              selectBars(event.shiftKey ? here : tick, tick);
+            }}>
+            <TimeMarks marks={marks} start={0} end={project.end} labels/>
+            {range && <div className="timeline-selection" style={{ left: position(range.start), width: position(range.end - range.start) }}/>}
+          </div>
+        </div>
+        {lanePlacements.map(lane => <div className="arrangement-row" key={lane.id}>
+          <div className="arrangement-lane-name" title={lane.name}>{lane.name}</div>
+          <div className="arrangement-lane" style={{ minHeight: lane.rows * 64 }}>
+            <TimeMarks marks={marks} start={0} end={project.end}/>
+            {range && <div className="timeline-selection" style={{ left: position(range.start), width: position(range.end - range.start) }}/>}
+            {lane.clips.map(({ clip, row }) => {
+              const shown = draft?.id === clip.id ? draft : clip, name = nameOf(clip);
+              const active = chosenId === clip.id;
+              const handlers = menu(name, [
+                  { label: clip.kind === "automation" ? "Open automation" : "Open piano roll", run: () => open(clip), disabled: clip.kind === "audio" },
+                  { label: "Make unique", run: () => unique(clip), disabled: busy || clip.kind === "audio" },
+                  { label: "Repeat linked", run: () => repeat(clip), disabled: busy || clip.start + clip.duration * 2 > project.end },
+                  { label: "Remove clip", run: () => submit([{ type: "placement.remove", args: { placementId: clip.id } }], "Remove clip"), disabled: busy },
+                ]);
+              return <div key={clip.id} role="button" tabIndex={0} aria-label={`Select ${clip.id}`} title={name}
+                className={`playlist-clip clip-${clip.kind}${active ? " clip-selected" : ""}`}
+                style={{ left: position(shown.start), width: position(shown.duration), top: row * 64 + 3 }}
+                {...handlers}
+                onPointerDown={event => {
+                  moved.current = false;
+                  if (event.button !== 0 || busy) return;
+                  const edge = (event.target as HTMLElement).closest<HTMLElement>("[data-edge]");
+                  const width = event.currentTarget.parentElement!.getBoundingClientRect().width;
+                  if (!width) return;
+                  const mode = edge?.dataset.edge === "left" ? "left" : edge ? "right" : "move";
+                  drag.current = { clip, mode, x: event.clientX, width, active: !!edge };
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                }}
+                onPointerMove={event => {
+                  const gesture = drag.current;
+                  if (!gesture || gesture.clip.id !== clip.id) return;
+                  if (!gesture.active && !beyondSlop({ x: gesture.x, y: 0 }, { x: event.clientX, y: 0 })) return;
+                  gesture.active = true;
+                  moved.current = true;
+                  setDraft(modify(gesture, event.clientX));
+                }}
+                onPointerUp={event => {
+                  const gesture = drag.current;
+                  drag.current = null;
+                  setDraft(undefined);
+                  if (!gesture?.active || !moved.current) return;
+                  const next = modify(gesture, event.clientX);
+                  select(clip);
+                  if (next.start !== clip.start || next.duration !== clip.duration) commitClip(next, gesture.mode === "move" ? "Move clip" : "Trim clip");
+                }}
+                onPointerCancel={() => { drag.current = null; moved.current = false; setDraft(undefined); }}
+                onClick={() => { if (!moved.current) select(clip); }}
+                onDoubleClick={() => { if (!moved.current) open(clip); }}
+                onKeyDown={event => {
+                  if (event.key === "Enter") { event.preventDefault(); open(clip); }
+                  if (event.key === " ") { event.preventDefault(); select(clip); }
+                  handlers.onKeyDown?.(event);
+                }}>
+                <span className="playlist-clip-label">{name}</span>
+                <ClipPreview project={project} clip={shown}/>
+                <span className="trim-handle" data-edge="left" aria-hidden="true"/>
+                <span className="trim-handle" data-edge="right" aria-hidden="true"/>
+              </div>;
+            })}
+            {playing && <div className="timeline-playhead" style={{ left: position(playTick) }}/>}
+          </div>
+        </div>)}
+        {lanePlacements.length ? <div className="arrangement-row arrangement-filler" aria-hidden="true">
+          <div className="arrangement-lane-name"/>
+          <div className="arrangement-lane">
+            <TimeMarks marks={marks} start={0} end={project.end}/>
+            {range && <div className="timeline-selection" style={{ left: position(range.start), width: position(range.end - range.start) }}/>}
+            {playing && <div className="timeline-playhead" style={{ left: position(playTick) }}/>}
+          </div>
+        </div> : <div className="arrangement-empty">Create automation from a module control.</div>}
+      </div>
+    </div>
+  </div>;
+}
