@@ -19,3 +19,10 @@ The current visual direction is a shared canvas with separate Playlist, Channel 
 Channel faders are undoable simulated level edits, not audible mixer processing; insert selection is distinct from instrument selection. Window layout storage and context controls remain independent from musical state. The piano roll shows a single editable C2 row; other pitches are visual reference rows, not implemented pitch editing. No native audio/backend/MCP work is qualified by this interface.
 
 The browser regression now checks floating-window movement/resizing/cancellation, maximize/restore, close/reopen, saved layout/corrupt data, presets, viewport fitting, faders and the existing complete simulated musical journey. FRACTAL_PROTOTYPE_URL can select a staged preview; default remains http://127.0.0.1:5186/. Chromium source/native Windows and accessibility qualification remain separate.
+
+
+D2 target correction: a recorded take keeps its exact effect identity when its
+source is rerouted. Preview on the current XY pad is disabled if that pad binds
+a different/missing effect; an explicit message names the original target.
+Route back to restore preview. The take remains editable and is never retargeted
+by a routing edit. This is a simulation guard, not native automation delivery.

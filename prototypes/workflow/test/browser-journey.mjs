@@ -108,6 +108,17 @@ await page.getByRole('button',{name:'Select automation take-1',exact:true}).clic
 await show('Automation');
 assert.equal(Number(await page.getByLabel('Recorded X value',{exact:true}).inputValue()),originalX);
 assert.equal(await page.getByRole('button',{name:'Psy Bass step 1',exact:true}).getAttribute('class'),firstNoteClass);
+// Rerouting a source must not preview an old take on a differently bound pad.
+await show('Mixer');
+await page.getByLabel('Psy Bass mixer routing',{exact:true}).selectOption('1');
+await show('Automation');
+assert.equal(await page.getByRole('button',{name:'Preview recorded movement',exact:true}).isDisabled(),true);
+assert.match(await page.locator('.xy-section').textContent(),/This take still targets FX 4-fx-2/);
+assert.match(await page.locator('.automation-edit').textContent(),/FX 4-fx-2/);
+await show('Mixer');
+await page.getByLabel('Psy Bass mixer routing',{exact:true}).selectOption('4');
+await show('Automation');
+assert.equal(await page.getByRole('button',{name:'Preview recorded movement',exact:true}).isDisabled(),false);
 await show('Channel rack');
 await page.getByLabel('Psy Bass cutoff',{exact:true}).focus();
 await page.keyboard.press('ArrowRight');assert.equal(await page.getByLabel('Psy Bass cutoff',{exact:true}).inputValue(),'1000');
@@ -134,6 +145,6 @@ for(const width of [1440,1100,760,390]){
  assert.equal(overflow,false,`Page overflow at${width}`);
 }
 assert.deepEqual(errors,[]);assert.equal(requests.some(u=>!u.startsWith(new URL(base).origin+'/')),false);
-const report={passed:true,kind:'workflow-prototype-browser-journey',at:new Date().toISOString(),sourceRevision:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),sourceDirty:execFileSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).trim(),checks:['move/resize/cancel/maximize/restore/close/reopen windows','layout persistence and malformed-storage recovery','presets and viewport clamping','workspace changes excluded from musical undo','simulated mixer faders','semantic coverage and unique rendered IDs','independent notes preserve original','ordered effect model','shared mixer routing','XY cancellation rollback, exact FX instance capture, independent clip/point editing and visual replay','keyboard cutoff and focus','actual musical undo','explicit sound/FX duplication','eight-entry history','no external network requests','no page errors'],recentCount,sizes,errors,screenshots:out};
+const report={passed:true,kind:'workflow-prototype-browser-journey',at:new Date().toISOString(),sourceRevision:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),sourceDirty:execFileSync('git',['status','--porcelain'],{cwd:root,encoding:'utf8'}).trim(),checks:['move/resize/cancel/maximize/restore/close/reopen windows','layout persistence and malformed-storage recovery','presets and viewport clamping','workspace changes excluded from musical undo','simulated mixer faders','semantic coverage and unique rendered IDs','independent notes preserve original','ordered effect model','shared mixer routing','XY cancellation rollback, exact FX instance capture, independent clip/point editing and visual replay','keyboard cutoff and focus','actual musical undo','explicit sound/FX duplication','eight-entry history','rerouted source cannot preview automation against a different pad binding','no external network requests','no page errors'],recentCount,sizes,errors,screenshots:out};
 fs.writeFileSync(out+'browser-result.json',JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify(report));
 } finally { await browser.close(); }
