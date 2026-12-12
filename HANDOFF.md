@@ -1,25 +1,13 @@
-# Phase3 first contract increment
+# Phase3 SDK/native/editor increment
 
-SDK/application typed parameter validation and missing/version-safe replay are
-implemented;33Linux tests and strict types pass. See docs/phase3-contracts.md and
-shared context. No module native admission or listening result yet.
+First Pro EQ/Psy Bass candidates build/render independently and their ORIGINAL
+faces edit the Phase2 authority through the SDK.36Linux regressions, native2cases,
+strict types and browser journeys pass. Psy Bass compact layout is built/checked.
+See docs/phase3-report.md for evidence and remaining gates; full Phase3 admission,
+live editor audio, complete DAW and Windows qualification are NOT delivered.
 
-# Phase2 Linux contracts implemented
-
-Owner instructed Phase2 implementation; coordinator worked solo. Source3653e06
-implements `packages/project`: independent versioned model, typed commands/queries/
-transient actions, atomic revisioned edits/undo/retries, archive replay/persistence,
-jobs, semantic context/source lookup and early stdio MCP. Build and29Linux tests
-pass. See [report](docs/phase2-report.md) and shared current-state.md.
-
-No production audio/UI connection: prototype5186 remains simulated. Phase3 module
-admission is next; module licences/parameters/state/voice/editor contracts remain
-unqualified. Copy/variation/Read-Touch decisions stay confirmed; broad workspace
-interaction review continues with the actual Phase5 editor. Source creation still
-requires explicit mixer assignment, preserving the undecided chooser default.
-
-A11 physical input/duplex/alignment and A12/A13 Windows qualification remain
-unverified follow-ups at the next physical Windows boot. Do not start the VM or
-workers. Shared windows-resume.md has exact Phase2 replay/runtime instructions;
-keep Phase1 native evidence/transfer separately pinned. Linux native closeout5b9c6a7
-and selected CLAP/VST3 editor limits are unchanged. No push; owner pushes.
+Screens:5174old Studio reference;5186NEW simulated desktop prototype;5187NEW
+isolated module host. Prototype and production backend are not yet joined.
+Private Studio reuse authorized; preserve notices, public distribution unlicensed.
+Human listening and admission/profile/resource/parity work remain. All baseline
+modules/Wavetable port remain in scope. User pushes. Shared current-state is live.
