@@ -1,7 +1,8 @@
 // Thin loopback preview adapter over the real application/native authority.
 // No simulated song store. Production Electron shell can consume the same service.
 import { createServer } from "node:http";
-import { readFile, writeFile, mkdir, rename, mkdtemp, rm, readdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { readFile, writeFile, mkdir, rename, mkdtemp, rm, readdir, open, lstat } from "node:fs/promises";
 import { resolve, basename } from "node:path";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -13,17 +14,20 @@ import { parseArgs } from "node:util";
 import { createStarter } from "../packages/engine/starter.ts";
 import { defaultKickClick, prepareKickClicks } from "../packages/engine/kick-click.ts";
 import { automationGrid, frameAtTick, replaceTouch, tickAtFrame } from "../packages/engine/automation.ts";
+import { barAt, meterSegments } from "../packages/engine/musical-grid.ts";
+import { createComposerMcp } from "./composer-mcp-bridge.ts";
+import { MAX_FRAME_BYTES } from "../packages/project/src/mcp.ts";
 import { clipStretch } from "../packages/project/src/model.ts";
 import { prepareStretch } from "../packages/engine/playlist-stretch.ts";
 import { compileProject, encodePlan, playlistWavKey } from "../packages/engine/compile-project.ts";
-import { Context, commands, errorData } from "../packages/project/src/index.ts";
+import { Context, ProjectService, commands, errorData, parseEnvelope, actions, entitySchema, array, discoverCommands, mixerChannelNumbers, id, num, bool, str, object, choice, union, tick } from "../packages/project/src/index.ts";
 import { collectResidentWav, encodeNativeResident, loadResidentWav, writeNativeStream } from "../packages/engine/resident-wav-store.ts";
 import { encodeBundle, maxBundleBytes, missingSamples, openBundle } from "../packages/engine/composition-bundle.ts";
 import { maxPlaylistWavSeconds, maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
 import { encode, decode, loadProject, saveProject } from "../packages/project/src/persistence.ts";
 import { createModuleAuthority, initialState, toNormalized } from "../../module-sdk/src/index.ts";
 
-const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false }, "stretch-worklet": { type: "string" }, fm: { type: "boolean", default: false }, space3d: { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false }, "stretch-worklet": { type: "string" }, fm: { type: "boolean", default: false }, space3d: { type: "boolean", default: false }, mcp: { type: "boolean", default: false } } });
 if (!values.binary || !values.assets || !values.data) throw new Error("Supply --binary --assets --data; optional --port --backend");
 const port = Number(values.port); if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid port");
 const origin = `http://127.0.0.1:${port}`, data = resolve(values.data), assets = resolve(values.assets);
@@ -47,10 +51,20 @@ try {
   app = await loadProject(resolve(data, marker.file)); app.attachModuleAuthority(createModuleAuthority(catalogue));
   diskRevisions.set(app.snapshot().id, app.snapshot().revision);
 } catch (error) { if (error.code !== "ENOENT") throw new Error(`Recovery refused; existing data retained: ${error.message}`); }
-let context, registered;
+let context, registered, service, bridge, watchProject, watchContext;
+let observation = 0, workspaceStamp = 0, workspaceActor = "gui";
 function register() {
+  watchProject?.();
+  watchContext?.();
   registered = new Set();
   context = new Context(app, `composer-${randomUUID()}`);
+  service = new ProjectService(app, context);
+  bridge?.replaceService(service);
+  workspaceActor = "gui";
+  workspaceStamp++;
+  observation++;
+  watchProject = app.subscribe(() => { observation++; });
+  watchContext = context.subscribe(() => { observation++; });
   for (const m of [...app.snapshot().sources.map(s => s.instrument), ...app.snapshot().mixers.flatMap(m => m.inserts)]) {
     const d = definitions.find(d => d.id === m.moduleId); if (!d) continue;
     for (const p of d.parameters.filter(p => p.owner !== "host" && p.direction === "input")) {
@@ -280,9 +294,294 @@ async function switchProject(candidate) {
   register();
   if (missing.length) warning = `${missing.length} project sample(s) missing. Locate the original WAVs or open a collected copy.`;
 }
+function commandAvailability(type) {
+  if (type === "connection.add") return { available: false, reason: "Parameter cable delivery is pending in the native Composer" };
+  if (type === "kick.curves" && !values["kick-curves"]) return { available: false, reason: "Kick curves require the curve-enabled build" };
+  if (type === "audio.stretch" && !stretch) return { available: false, reason: "Playlist stretch requires the pinned worklet" };
+  return { available: true };
+}
+async function executeCommand(input, preview = false, human = true) {
+  input = parseEnvelope(input);
+  for (const command of input.commands) {
+    const capability = commandAvailability(command.type);
+    if (!capability.available) throw new Error(capability.reason);
+  }
+  if (preview) return app.execute(input, true);
+  const initial = app.snapshot();
+  if (input.projectId !== initial.id || input.expectedRevision !== initial.revision || app.transaction(`${input.projectId}/${input.key}`)) {
+    return app.execute(input);
+  }
+  await releaseTouch();
+  const before = app.snapshot().revision;
+  let observed = null;
+  if (human && input.operation === "edit" && Array.isArray(input.commands) && input.commands.length) {
+    const command = input.commands[0], action = commands[command.type];
+    if (action) {
+      const target = { kind: action.target, id: action.targetField ? command.args[action.targetField] : app.snapshot().id };
+      const parameter = command.type === "instance.parameters" ? command.args.values?.[0]?.parameterId : null;
+      const controlId = parameter ? `m${target.id.length}:${target.id}:${parameter}` : `action-${createHash("sha256").update(`${command.type}:${target.id}`).digest("hex").slice(0, 32)}`;
+      if (!registered.has(controlId)) { context.register({ id: controlId, label: input.label, help: input.label, role: "action", actions: [command.type], references: [] }); registered.add(controlId); }
+      context.bind({ controlId, target, ...(parameter ? { parameterId: parameter } : {}) }, input.expectedRevision);
+      const project = app.snapshot();
+      const entity = [...project.sources, ...project.patterns, ...project.patterns.flatMap(p => p.notes), ...project.placements, ...project.mixers].find(e => e.id === target.id);
+      const beforeValue = parameter ? command.args.values.map(v => ({ parameterId: v.parameterId, value: [...project.sources.map(s => s.instrument), ...project.mixers.flatMap(m => m.inserts)].find(m => m.id === target.id)?.state.params[v.parameterId] })) : entity ? Object.fromEntries(Object.entries(entity).filter(([key, value]) => ["id", "name", "gain", "pan", "mute", "start", "duration", "pitch", "velocity", "contentId"].includes(key))) : { revision: project.revision };
+      context.begin(controlId, beforeValue, input.expectedRevision); observed = { values: command.args, target };
+    }
+  }
+  let receipt;
+  try { receipt = await app.execute(input); }
+  catch (error) { if (observed) context.complete("failed", observed.values, Date.now()); throw error; }
+  if (observed) {
+    // An idempotent/no-op gesture can still yield a valid application receipt
+    // without an affected object. Do not turn a committed edit into an error.
+    const affected = receipt.affected.some(item => item.kind === observed.target.kind && item.id === observed.target.id);
+    if (affected) context.complete("completed", observed.values, Date.now(), receipt.transactionId);
+    else context.complete("cancelled", observed.values, Date.now());
+  }
+  let deliveryWarning = "";
+  if (native && !native.dead && receipt.revision !== before) {
+    try {
+      if (!nativeStatus.looping && preparedRevision === before && input.operation === "edit" && input.commands.length === 1 && input.commands[0].type === "instance.parameters") {
+        const edit = input.commands[0].args;
+        const current = app.snapshot().sources.find(source => source.instrument.id === edit.instanceId)?.instrument;
+        const changes = current?.state.kickCurves ? edit.values.filter(value => curveUsesControl(value.parameterId)) : edit.values;
+        if (changes.length) nativeStatus = await native.send(`params ${JSON.stringify(edit.instanceId)} ${changes.length} ${changes.map(v => `${JSON.stringify(v.parameterId)} ${v.value}`).join(" ")}`);
+        preparedRevision = receipt.revision;
+      } else { nativeStatus = await native.send("pause"); preparedRevision = -1; }
+    } catch (error) { deliveryWarning = `Edit kept; native delivery failed: ${error.message}`; preparedRevision = -1; }
+  }
+  try { await persist(); } catch (error) { warning = `Edit kept in memory; save failed: ${error.message}`; }
+  warning = warning || deliveryWarning;
+  return { ...receipt, warning };
+}
+async function transport(input) {
+  if (input.action === "play" || input.action === "seek" || input.action === "loop") {
+    await releaseTouch();
+    const project = app.snapshot(), tick = input.tick ?? 0;
+    if (!Number.isSafeInteger(tick) || tick < 0 || tick >= project.end) throw new Error("Seek is outside the song");
+    const end = input.action === "loop" ? input.end : undefined;
+    if (input.action === "loop" && (!Number.isSafeInteger(end) || end <= tick || end > project.end)) throw new Error("Loop is outside the song");
+    const play = input.action !== "seek" || nativeStatus.playing;
+    await prepare(frameAtTick(project.tempo, tick), end === undefined ? undefined : frameAtTick(project.tempo, end));
+    if (play) nativeStatus = await native.send("play");
+  }
+  else if (["pause", "stop", "status"].includes(input.action)) {
+    if (input.action !== "status") await releaseTouch();
+    if (native) nativeStatus = await native.send(input.action);
+  }
+  else throw new Error("Unknown transport action");
+  if (nativeStatus.playing && (nativeStatus.frame >= planFrames || nativeStatus.loopUnderruns > 0 || nativeStatus.streamUnderruns > 0)) {
+    if (nativeStatus.streamUnderruns > 0) warning = "Playlist disk read-ahead ran out. Playback paused.";
+    nativeStatus = await native.send("pause");
+  }
+  observation++;
+  const frame = Math.max(0, nativeStatus.frame - outputLatency);
+  return { ...nativeStatus, frame, tick: tickAtFrame(app.snapshot().tempo, frame, app.snapshot().end) };
+}
+async function exportWav(input) {
+  const project = app.snapshot();
+  const range = input.range;
+  if (range && (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) || range.start < 0 || range.start >= range.end || range.end > project.end)) throw new Error("Export range is outside the song");
+  return await withPreparedProject(project, async (plan, folder) => {
+  const key = randomUUID(), path = resolve(folder, `export-${key}.plan`), file = `export-${range ? "range-" : ""}${key}.wav`;
+  await writeFile(path, encodePlan(plan), { flag: "wx" });
+  const latency = plan.latency ?? 0;
+  const rangeFrames = range ? [frameAtTick(project.tempo, range.start) + latency, frameAtTick(project.tempo, range.end) + latency].map(String)
+    : latency ? [String(latency), String(plan.frames)] : [];
+  const child = spawn(resolve(values.binary), ["render", path, resolve(data, file), ...rangeFrames], { stdio: ["ignore", "pipe", "pipe"] });
+  let message = "", output = "";
+  child.stderr.on("data", chunk => { if (message.length < 8192) message += chunk; });
+  child.stdout.on("data", chunk => { if (output.length < 8192) output += chunk; });
+  const timer = setTimeout(() => child.kill("SIGTERM"), 120000);
+  try { await new Promise((yes, no) => { child.on("error", no); child.on("exit", code => code === 0 ? yes() : no(new Error(`Native export failed: ${message}`))); }); } finally { clearTimeout(timer); }
+  let report;
+  try { report = JSON.parse(output); } catch { /* Older native renders still return the file. */ }
+  return { url: `/export/${file}`, ...(report ? { frames: report.frames, peak: report.peak } : {}) };
+  });
+}
+async function newProject(input) {
+  const name = typeof input.name === "string" ? input.name.trim().slice(0, 120) : "";
+  if (!name) throw new Error("Enter a project name");
+  const { app: candidate } = await createStarter(definitions, `composition-${randomUUID()}`, name, false);
+  await switchProject(candidate);
+  return { opened: true, warning, projectId: app.snapshot().id };
+}
+
+async function saveCurrent() { await persist(); return { saved: true, revision: app.snapshot().revision }; }
+
+function setWorkspace(input, actor) {
+  const { projectId, ...workspace } = input;
+  const p = app.snapshot();
+  if (projectId !== p.id) throw new Error("Workspace belongs to a different project");
+  const args = actions["workspace.set"].schema.parse(workspace);
+  if (args.range.end > p.end) throw new Error("Selection range is outside the song");
+  const result = service.act({ type: "workspace.set", args });
+  workspaceActor = actor;
+  workspaceStamp++;
+  return result;
+}
+
+async function importPlaylistWav(bytes, { projectId, revision, start, mixerId, name }) {
+  const project = app.snapshot();
+  if (!name || projectId !== project.id || revision !== project.revision || !Number.isSafeInteger(start) || start < 0 || start >= project.end ||
+      !project.mixers.some(item => item.id === mixerId)) throw new Error("Playlist position or FX strip is unavailable");
+  const { filename, sample } = await collectResidentWav(residentDirectory, bytes, undefined, maxPlaylistWavSeconds);
+  const sourceBpm = project.tempo.findLast(item => item.tick <= start).bpm;
+  const sourceLength = Math.max(1, Math.ceil(sample.frames / sample.rate * sourceBpm * project.ppq / 60));
+  const mediaPath = `media/${filename}`, previous = project.media.find(item => item.path === mediaPath);
+  const contentId = previous?.id ?? `media-${sample.sha256}`;
+  const key = randomUUID(), placementId = `audio-${key}`, laneId = `lane-${key}`;
+  const commands = [];
+  if (!previous) commands.push({ type: "media.add", args: { id: contentId, path: mediaPath, sha256: sample.sha256,
+    availability: "available", licence: "user-supplied", provenance: name } });
+  commands.push(
+    { type: "lane.add", args: { id: laneId, name } },
+    { type: "placement.add", args: { id: placementId, laneId, kind: "audio", contentId, start,
+      duration: Math.min(sourceLength, project.end - start), offset: 0, audio: { mixerId, sourceBpm, sourceLength } } },
+  );
+  await releaseTouch();
+  if (native && !native.dead) { nativeStatus = await native.send("pause"); preparedRevision = -1; }
+  const receipt = await app.execute({ projectId: project.id, expectedRevision: revision, key: `import-${key}`,
+    label: "Import Playlist WAV", operation: "edit", commands });
+  try { await persist(); } catch (error) { warning = `Playlist WAV kept in memory: ${error.message}`; }
+  return { ...receipt, placementId, warning };
+}
+
+async function readMcpInbox(file, extension, maxBytes) {
+  if (!file.toLowerCase().endsWith(extension) || basename(file) !== file || /[\\/\x00-\x1f]/.test(file)) {
+    throw new Error(`Provide a ${extension} filename in the project media-inbox`);
+  }
+  const inbox = resolve(data, "media-inbox");
+  if (!(await lstat(inbox)).isDirectory()) throw new Error("Project media-inbox is unavailable");
+  const input = await open(resolve(inbox, file), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const info = await input.stat();
+    if (!info.isFile() || info.size > maxBytes) throw new Error("Input file is outside the import bounds");
+    const buffer = Buffer.alloc(info.size + 1);
+    let cursor = 0;
+    while (cursor < buffer.length) {
+      const { bytesRead } = await input.read(buffer, cursor, buffer.length - cursor, cursor);
+      if (!bytesRead) break;
+      cursor += bytesRead;
+    }
+    if (cursor !== info.size) throw new Error("Input file changed while being read");
+    return buffer.subarray(0, cursor);
+  } finally { await input.close(); }
+}
+
+function composerTools() {
+  const current = () => app.snapshot();
+  const range = object({ start: tick, end: tick });
+  const expectation = { projectId: id, expectedRevision: num(0, Number.MAX_SAFE_INTEGER, true) };
+  const tool = (name, description, schema, run, readOnly = false) => ({ name: `fractal.live.${name}`, description, schema, run, readOnly });
+  const session = () => {
+    const project = current(), numbers = mixerChannelNumbers(project.mixers);
+    return {
+      projectId: project.id, revision: project.revision, name: project.name, ppq: project.ppq, end: project.end,
+      tempo: project.tempo, meter: project.meter, history: app.history(), context: context.read(),
+      mixer: project.mixers.map(strip => ({ id: strip.id, name: strip.name, kind: strip.kind, fxChannel: numbers.get(strip.id) })),
+      features: { wavClips: values.samples, stretch: Boolean(stretch), kickCurves: values["kick-curves"], parameterCables: false },
+    };
+  };
+  return [
+    tool("state", "Read the active Composer session, revision, selection, undo and numbered FX strips.", object({}), session, true),
+    tool("position", "Resolve a one-based bar and beat into ticks in the active meter map.", object({ bar: num(1, 1000000, true), beat: num(1, 32) }), ({ bar, beat }) => {
+      const p = current(), segments = meterSegments(p.meter);
+      const segment = segments.findLast(item => item.bar <= bar);
+      const at = segment.start + (bar - segment.bar) * segment.length + (beat - 1) * segment.beat;
+      if (at >= p.end || at >= segment.end || (beat - 1) * segment.beat >= segment.length) throw new Error("Musical position is outside the song");
+      return { tick: Math.round(at), ...barAt(p.meter, at), projectId: p.id, revision: p.revision };
+    }, true),
+    tool("commands", "Read project command schemas and availability in the running Composer. Supply names to narrow the results.",
+      union(object({}), object({ names: array(id, 128) })), input => discoverCommands()
+        .filter(command => !input.names || input.names.includes(command.name))
+        .map(command => ({ ...command, ...commandAvailability(command.name) })), true),
+    tool("modules", "List instruments and effects admitted in this running Composer.", object({}),
+      () => definitions.map(d => ({ id: d.id, role: d.role, release: d.release, presets: presets[d.id]?.length ?? 0 })), true),
+    tool("module.read", "Read parameter IDs and units, preset IDs, and the default pinned state for an admitted module.", object({ moduleId: id }), ({ moduleId }) => {
+      const definition = definitions.find(d => d.id === moduleId);
+      if (!definition) throw new Error("Module is unavailable in this Composer");
+      return { definition, initialState: initialState(definition), presets: presets[moduleId] ?? [] };
+    }, true),
+    tool("workspace.set", "Focus a project target or select a range in the Composer without creating an undo step.",
+      object({ ...expectation, selected: array(entitySchema, 256), focus: str(), range }), input => setWorkspace(input, "mcp")),
+    tool("transport", "Play, pause, stop, seek, loop or inspect native transport. Ticks are relative to song start.", union(
+      object({ action: choice("play", "pause", "stop", "status") }),
+      object({ action: choice("play", "seek"), tick }),
+      object({ action: choice("loop"), tick, end: tick }),
+    ), transport),
+    tool("export", "Export a native WAV in the project folder. Omit range for full song or use the current GUI selection.", union(
+      object({}), object({ range }), object({ selected: bool }),
+    ), async input => {
+      if ("selected" in input) {
+        const selection = context.read().range;
+        if (!input.selected || selection.end <= selection.start) throw new Error("Select a nonempty range to export");
+        input = { range: selection };
+      }
+      const project = current(), result = await exportWav(input);
+      return { ...result, projectId: project.id, revision: project.revision, path: resolve(data, basename(result.url)),
+        url: `${origin}${result.url}` };
+    }),
+    tool("preset.load", "Apply a factory preset to an exact module instance as one undoable edit.", object({
+      ...expectation, key: id, instanceId: id, presetId: id,
+    }), async ({ projectId, expectedRevision, key, instanceId, presetId }) => {
+      const project = current();
+      const instance = [...project.sources.map(s => s.instrument), ...project.mixers.flatMap(m => m.inserts)].find(m => m.id === instanceId);
+      const definition = definitions.find(d => d.id === instance?.moduleId);
+      if (!instance || !definition) throw new Error("Module instance is unavailable");
+      const preset = presets[definition.id]?.find(item => item.id === presetId);
+      if (presetId !== "init" && !preset) throw new Error("Factory preset is unavailable");
+      const params = { ...initialState(definition).params, ...preset?.params };
+      const values = definition.parameters.filter(p => p.owner !== "host" && p.direction === "input")
+        .map(p => ({ parameterId: p.id, value: params[p.id] }));
+      return executeCommand({ projectId, expectedRevision, key, label: preset?.name ?? "Init preset", operation: "edit",
+        commands: [{ type: "instance.parameters", args: { instanceId, values } }] }, false, false);
+    }),
+    tool("project.save", "Save the active project in the Composer project folder.", object({}), saveCurrent),
+    tool("project.new", "Create and switch to a new project using the Composer starter.", object({ name: str(undefined, 120) }), newProject),
+    tool("project.list", "List saved project IDs in this Composer project folder.", object({}), async () => {
+      const files = await readdir(data, { withFileTypes: true });
+      return files.filter(file => file.isFile() && /^session-[a-zA-Z][a-zA-Z0-9_.:-]{0,95}\.fractal\.json$/.test(file.name))
+        .map(file => ({ id: file.name.slice(8, -13) })).sort((a, b) => a.id.localeCompare(b.id));
+    }, true),
+    tool("project.open", "Open an existing project by ID in this Composer project folder.", object({ projectId: id }), async ({ projectId }) => {
+      if (projectId !== current().id) await switchProject(await loadProject(resolve(data, `session-${projectId}.fractal.json`)));
+      return session();
+    }),
+    tool("project.open_bundle", "Open a portable Fractal bundle from the project media-inbox.", object({ file: str(undefined, 200) }), async ({ file }) => {
+      const text = (await readMcpInbox(file, ".fractal", maxBundleBytes)).toString("utf8");
+      await switchProject(await openBundle(text, residentDirectory));
+      return session();
+    }),
+    tool("project.collect", "Write a portable Fractal bundle in the Composer project folder.", object({}), async () => {
+      const project = current();
+      const path = resolve(data, `collected-${randomUUID()}.fractal`);
+      await writeFile(path, await encodeBundle(app, residentDirectory), { flag: "wx", mode: 0o600 });
+      return { path, projectId: project.id, revision: project.revision };
+    }),
+    ...(values.samples ? [tool("media.import", "Import a WAV from the project media-inbox into the Playlist on a numbered FX strip.",
+      object({ ...expectation, file: str(undefined, 200), start: tick, fxChannel: num(0, 63, true) }), async input => {
+        const { file, fxChannel, start, projectId, expectedRevision } = input;
+        const project = current(), numbers = mixerChannelNumbers(project.mixers);
+        const mixerId = project.mixers.find(item => numbers.get(item.id) === fxChannel)?.id;
+        const wav = await readMcpInbox(file, ".wav", maxResidentWavBytes);
+        return importPlaylistWav(wav, {
+          projectId, revision: expectedRevision, start, mixerId, name: file.slice(0, -4).slice(0, 120),
+        });
+      })] : []),
+  ];
+}
+
 async function handle(request, response) {
-  if (request.headers.host !== `127.0.0.1:${port}` || request.method === "POST" && request.headers.origin !== origin) return json(response, 403, { message: "Same-origin loopback request required" });
-  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, presets, stretch: Boolean(stretch), kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: { ...nativeStatus, frame: Math.max(0, nativeStatus.frame - outputLatency) }, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
+  if (request.headers.host !== `127.0.0.1:${port}`) return json(response, 403, { message: "Loopback request required" });
+  if (request.method === "POST" && request.url === "/internal/mcp") {
+    if (!bridge?.authorized(request.headers)) return json(response, 403, { message: "MCP attachment required" });
+    const input = JSON.parse((await readBody(request, MAX_FRAME_BYTES + 1024)).toString("utf8"));
+    return json(response, 200, await bridge.request(input));
+  }
+  if (request.method === "POST" && request.headers.origin !== origin) return json(response, 403, { message: "Same-origin loopback request required" });
+  if (request.method === "GET" && request.url === "/api/observe") return json(response, 200, { observation });
+  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, presets, observation, workspaceStamp, workspaceActor, agent: { available: Boolean(bridge), enabled: bridge?.enabled ?? false }, stretch: Boolean(stretch), kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: { ...nativeStatus, frame: Math.max(0, nativeStatus.frame - outputLatency) }, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
   if (request.method === "GET" && request.url.startsWith("/api/waveform?")) {
     const hash = new URL(request.url, origin).searchParams.get("sha256");
     const project = app.snapshot();
@@ -311,32 +610,13 @@ async function handle(request, response) {
   if (request.method === "POST") {
     const url = new URL(request.url, origin);
     if (url.pathname === "/api/audio-clip" && values.samples) {
-      const project = app.snapshot(), revision = Number(url.searchParams.get("revision"));
-      const start = Number(url.searchParams.get("start")), mixerId = url.searchParams.get("mixerId");
-      const name = (url.searchParams.get("name") || "WAV clip").trim().slice(0, 120);
-      if (!name || revision !== project.revision || !Number.isSafeInteger(start) || start < 0 || start >= project.end ||
-          !project.mixers.some(item => item.id === mixerId)) throw new Error("Playlist position or FX strip is unavailable");
       const bytes = await readBody(request, maxResidentWavBytes);
-      const { filename, sample } = await collectResidentWav(residentDirectory, bytes, undefined, maxPlaylistWavSeconds);
-      const sourceBpm = project.tempo.findLast(item => item.tick <= start).bpm;
-      const sourceLength = Math.max(1, Math.ceil(sample.frames / sample.rate * sourceBpm * project.ppq / 60));
-      const mediaPath = `media/${filename}`, previous = project.media.find(item => item.path === mediaPath);
-      const contentId = previous?.id ?? `media-${sample.sha256}`;
-      const key = randomUUID(), placementId = `audio-${key}`, laneId = `lane-${key}`;
-      const commands = [];
-      if (!previous) commands.push({ type: "media.add", args: { id: contentId, path: mediaPath, sha256: sample.sha256,
-        availability: "available", licence: "user-supplied", provenance: name } });
-      commands.push(
-        { type: "lane.add", args: { id: laneId, name } },
-        { type: "placement.add", args: { id: placementId, laneId, kind: "audio", contentId, start,
-          duration: Math.min(sourceLength, project.end - start), offset: 0, audio: { mixerId, sourceBpm, sourceLength } } },
-      );
-      await releaseTouch();
-      if (native && !native.dead) { nativeStatus = await native.send("pause"); preparedRevision = -1; }
-      const receipt = await app.execute({ projectId: project.id, expectedRevision: revision, key: `import-${key}`,
-        label: "Import Playlist WAV", operation: "edit", commands });
-      try { await persist(); } catch (error) { warning = `Playlist WAV kept in memory: ${error.message}`; }
-      return json(response, 200, { ...receipt, placementId, warning });
+      const input = {
+        projectId: app.snapshot().id, revision: Number(url.searchParams.get("revision")),
+        start: Number(url.searchParams.get("start")), mixerId: url.searchParams.get("mixerId"),
+        name: (url.searchParams.get("name") || "WAV clip").trim().slice(0, 120),
+      };
+      return json(response, 200, await importPlaylistWav(bytes, input));
     }
     if (url.pathname === "/api/kick-click" && values.samples && values["kick-curves"]) {
       const project = app.snapshot(), instanceId = url.searchParams.get("instanceId");
@@ -427,101 +707,21 @@ async function handle(request, response) {
       } finally { await rm(folder, { recursive: true, force: true }); }
       });
     }
-    if (request.url === "/api/command") {
-      await releaseTouch();
-      if (!values["kick-curves"] && input.commands?.some(command => command.type === "kick.curves")) throw new Error("Kick curve editing is unavailable in this build");
-      const before = app.snapshot().revision;
-      let observed = null;
-      if (input.operation === "edit" && Array.isArray(input.commands) && input.commands.length) {
-        const command = input.commands[0], action = commands[command.type];
-        if (action) {
-          const target = { kind: action.target, id: action.targetField ? command.args[action.targetField] : app.snapshot().id };
-          const parameter = command.type === "instance.parameters" ? command.args.values?.[0]?.parameterId : null;
-          const controlId = parameter ? `m${target.id.length}:${target.id}:${parameter}` : `action-${createHash("sha256").update(`${command.type}:${target.id}`).digest("hex").slice(0, 32)}`;
-          if (!registered.has(controlId)) { context.register({ id: controlId, label: input.label, help: input.label, role: "action", actions: [command.type], references: [] }); registered.add(controlId); }
-          context.bind({ controlId, target, ...(parameter ? { parameterId: parameter } : {}) }, input.expectedRevision);
-          const project = app.snapshot();
-          const entity = [...project.sources, ...project.patterns, ...project.patterns.flatMap(p => p.notes), ...project.placements, ...project.mixers].find(e => e.id === target.id);
-          const beforeValue = parameter ? command.args.values.map(v => ({ parameterId: v.parameterId, value: [...project.sources.map(s => s.instrument), ...project.mixers.flatMap(m => m.inserts)].find(m => m.id === target.id)?.state.params[v.parameterId] })) : entity ? Object.fromEntries(Object.entries(entity).filter(([key, value]) => ["id", "name", "gain", "pan", "mute", "start", "duration", "pitch", "velocity", "contentId"].includes(key))) : { revision: project.revision };
-          context.begin(controlId, beforeValue, input.expectedRevision); observed = { values: command.args };
-        }
-      }
-      let receipt;
-      try { receipt = await app.execute(input); }
-      catch (error) { if (observed) context.complete("failed", observed.values, Date.now()); throw error; }
-      if (observed) {
-        // An idempotent/no-op gesture can still yield a valid application receipt
-        // without an affected object. Do not turn a committed edit into an error.
-        const affected = receipt.affected.some(item => item.kind === "instance" && item.id === input.commands[0]?.args?.instanceId);
-        if (!["instance.parameters", "kick.curves"].includes(input.commands[0]?.type) || affected) context.complete("completed", observed.values, Date.now(), receipt.transactionId);
-        else context.complete("cancelled", observed.values, Date.now());
-      }
-      let deliveryWarning = "";
-      if (native && !native.dead && receipt.revision !== before) {
-        try {
-          if (!nativeStatus.looping && preparedRevision === before && input.operation === "edit" && input.commands.length === 1 && input.commands[0].type === "instance.parameters") {
-            const edit = input.commands[0].args;
-            const current = app.snapshot().sources.find(source => source.instrument.id === edit.instanceId)?.instrument;
-            const changes = current?.state.kickCurves ? edit.values.filter(value => curveUsesControl(value.parameterId)) : edit.values;
-            if (changes.length) nativeStatus = await native.send(`params ${JSON.stringify(edit.instanceId)} ${changes.length} ${changes.map(v => `${JSON.stringify(v.parameterId)} ${v.value}`).join(" ")}`);
-            preparedRevision = receipt.revision;
-          } else { nativeStatus = await native.send("pause"); preparedRevision = -1; }
-        } catch (error) { deliveryWarning = `Edit kept; native delivery failed: ${error.message}`; preparedRevision = -1; }
-      }
-      try { await persist(); } catch (error) { warning = `Edit kept in memory; save failed: ${error.message}`; }
-      warning = warning || deliveryWarning;
-      return json(response, 200, { ...receipt, warning });
-    }
-    if (request.url === "/api/transport") {
-      if (input.action === "play" || input.action === "seek" || input.action === "loop") {
-        await releaseTouch();
-        const project = app.snapshot(), tick = input.tick ?? 0;
-        if (!Number.isSafeInteger(tick) || tick < 0 || tick >= project.end) throw new Error("Seek is outside the song");
-        const end = input.action === "loop" ? input.end : undefined;
-        if (input.action === "loop" && (!Number.isSafeInteger(end) || end <= tick || end > project.end)) throw new Error("Loop is outside the song");
-        const play = input.action !== "seek" || nativeStatus.playing;
-        await prepare(frameAtTick(project.tempo, tick), end === undefined ? undefined : frameAtTick(project.tempo, end));
-        if (play) nativeStatus = await native.send("play");
-      }
-      else if (["pause", "stop", "status"].includes(input.action)) {
-        if (input.action !== "status") await releaseTouch();
-        if (native) nativeStatus = await native.send(input.action);
-      }
-      else throw new Error("Unknown transport action");
-      if (nativeStatus.playing && (nativeStatus.frame >= planFrames || nativeStatus.loopUnderruns > 0 || nativeStatus.streamUnderruns > 0)) {
-        if (nativeStatus.streamUnderruns > 0) warning = "Playlist disk read-ahead ran out. Playback paused.";
-        nativeStatus = await native.send("pause");
-      }
-      return json(response, 200, nativeStatus);
-    }
-    if (request.url === "/api/save") { await persist(); return json(response, 200, { saved: true }); }
+    if (request.url === "/api/command") return json(response, 200, await executeCommand(input));
+    if (request.url === "/api/transport") return json(response, 200, await transport(input));
+    if (request.url === "/api/export") return json(response, 200, await exportWav(input));
+    if (request.url === "/api/save") return json(response, 200, await saveCurrent());
+    if (request.url === "/api/new") return json(response, 200, await newProject(input));
     if (request.url === "/api/open") {
       await switchProject(await decode(input.archive));
       return json(response, 200, { opened: true, warning });
     }
-    if (request.url === "/api/new") {
-      const name = typeof input.name === "string" ? input.name.trim().slice(0, 120) : "";
-      if (!name) throw new Error("Enter a project name");
-      const { app: candidate } = await createStarter(definitions, `composition-${randomUUID()}`, name, false);
-      await switchProject(candidate);
-      return json(response, 200, { opened: true, warning });
+    if (request.url === "/api/workspace") {
+      return json(response, 200, setWorkspace(input, "gui"));
     }
-    if (request.url === "/api/export") {
-      const project = app.snapshot();
-      const range = input.range;
-      if (range && (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) || range.start < 0 || range.start >= range.end || range.end > project.end)) throw new Error("Export range is outside the song");
-      return await withPreparedProject(project, async (plan, folder) => {
-      const key = randomUUID(), path = resolve(folder, `export-${key}.plan`), file = `export-${range ? "range-" : ""}${key}.wav`;
-      await writeFile(path, encodePlan(plan), { flag: "wx" });
-      const latency = plan.latency ?? 0;
-      const rangeFrames = range ? [frameAtTick(project.tempo, range.start) + latency, frameAtTick(project.tempo, range.end) + latency].map(String)
-        : latency ? [String(latency), String(plan.frames)] : [];
-      const child = spawn(resolve(values.binary), ["render", path, resolve(data, file), ...rangeFrames], { stdio: ["ignore", "pipe", "pipe"] });
-      let message = ""; child.stderr.on("data", chunk => { if (message.length < 8192) message += chunk; }); child.stdout.resume();
-      const timer = setTimeout(() => child.kill("SIGTERM"), 120000);
-      try { await new Promise((yes, no) => { child.on("error", no); child.on("exit", code => code === 0 ? yes() : no(new Error(`Native export failed: ${message}`))); }); } finally { clearTimeout(timer); }
-      return json(response, 200, { url: `/export/${file}` });
-      });
+    if (request.url === "/api/mcp" && bridge && typeof input.enabled === "boolean") {
+      if (input.enabled) await bridge.enable(); else bridge.close();
+      return json(response, 200, { enabled: bridge.enabled });
     }
     return json(response, 404, { message: "Action unavailable" });
   }
@@ -534,5 +734,16 @@ async function handle(request, response) {
   json(response, 404, { message: "Not found" });
 }
 const server = createServer((request, response) => { queue = queue.then(() => handle(request, response)).catch(error => { if (!response.headersSent) json(response, 400, (error?.code ? errorData(error) : { message: error instanceof Error ? error.message : "Operation failed" })); else response.end(); }); });
+if (values.mcp) {
+  bridge = createComposerMcp(data, origin, service, {
+    execute: (envelope, preview) => executeCommand(envelope, preview, false),
+    tools: composerTools(),
+    act: action => action.type === "workspace.set"
+      ? setWorkspace({ ...action.args, projectId: app.snapshot().id }, "mcp")
+      : service.act(action),
+  });
+  await mkdir(resolve(data, "media-inbox"), { recursive: true, mode: 0o700 });
+  await bridge.enable();
+}
 server.listen(port, "127.0.0.1", () => console.log(`Fractal native composition preview ${origin}; Play opens the selected native backend. Structural edits pause; parameter edits deliver live.`));
-process.on("SIGTERM", () => { native?.child.kill("SIGTERM"); server.close(); });
+process.on("SIGTERM", () => { bridge?.close(); native?.child.kill("SIGTERM"); server.close(); });

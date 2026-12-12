@@ -1,4 +1,11 @@
-# A19 longer arrangement milestone
+# A19 live Composer MCP
+
+[Port 5234](http://127.0.0.1:5234) is the isolated MCP demonstration.
+Read the [live setup and coverage](docs/a19-live-mcp.md). Codex is
+registered locally as `fractal`. The 5232 arrangement preview remains
+separate.
+
+## A19 longer arrangement milestone
 
 The Linux implementation is available at [port 5232](http://127.0.0.1:5232).
 The 32-bar demo combines streamed WAV audio, pitch-preserving stretch and

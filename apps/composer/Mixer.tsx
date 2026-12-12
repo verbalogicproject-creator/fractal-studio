@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { initialState, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import type { Command } from "../../packages/project/src/commands.ts";
 import { MAX_FX_CHANNEL, mixerChannelNumbers, type Project } from "../../packages/project/src/model.ts";
@@ -16,11 +16,13 @@ type Mixer = Project["mixers"][number];
 type Send = Mixer["sends"][number];
 const stripRole = { channel: "Channel", group: "Group", return: "Return", master: "Master" };
 
-export function MixerPanel({ project, definitions, busy, submit, edit }: {
+export function MixerPanel({ project, definitions, busy, submit, edit, focus, selectedId }: {
   project: Project; definitions: ModuleDefinition[]; busy: boolean;
   submit: (commands: Command[], label: string) => void; edit: (id: string) => void;
+  focus?: (id: string) => void; selectedId?: string;
 }) {
   const [selected, select] = useState(project.mixers[1]?.id ?? "master");
+  useEffect(() => { if (selectedId) select(selectedId); }, [selectedId]);
   const [name, setName] = useState("");
   const [kind, setKind] = useState<"group" | "return">("return");
   const mixer = project.mixers.find(item => item.id === selected) ?? project.mixers[0];
@@ -70,7 +72,7 @@ export function MixerPanel({ project, definitions, busy, submit, edit }: {
     <div className="routing-strips" aria-label="Mixer channels">
       {strips.map(item => <div key={item.id} className={`routing-strip routing-${item.kind}${mixer.id === item.id ? " active" : ""}`}>
         <span className="routing-number">{String(numbers.get(item.id)).padStart(2, "0")}</span>
-        <button aria-pressed={item.id === mixer.id} onClick={() => select(item.id)}>{item.name}</button>
+        <button aria-pressed={item.id === mixer.id} onClick={() => { select(item.id); focus?.(item.id); }}>{item.name}</button>
         <small>{stripRole[item.kind]}</small>
         <label className="routing-pan">Pan <input type="number" aria-label={`${item.name} pan`} disabled={busy}
           min={-1} max={1} step={.01} defaultValue={item.pan} key={`${item.id}:${item.pan}`}

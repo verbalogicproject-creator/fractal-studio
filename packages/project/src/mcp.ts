@@ -1,4 +1,4 @@
-import { Application, envelopeSchema, errorData } from "./application.ts";
+import { Application, envelopeSchema, errorData, type Envelope } from "./application.ts";
 import { Context } from "./context.ts";
 import { createProject } from "./model.ts";
 import { ProjectService } from "./service.ts";
@@ -13,6 +13,13 @@ import type { Readable, Writable } from "node:stream";
 export const MCP_VERSION = "2025-11-25";
 export const MAX_FRAME_BYTES = 1024 * 1024;
 const editSchema = object({ envelope: envelopeSchema, preview: bool });
+export type McpTool = {
+  name: string; description: string;
+  schema: { json: Record<string, unknown>; parse(value: unknown): unknown };
+  readOnly?: boolean;
+  run(args: unknown): unknown;
+};
+type LiveMcp = { tools: readonly McpTool[]; execute(envelope: Envelope, preview: boolean): Promise<unknown>; act?(value: unknown): unknown };
 const tools = [
   ...Object.entries(queries).map(([name, d]) => ({ name: `fractal.${name}`, description: d.description, inputSchema: d.schema.json, annotations: { readOnlyHint: true } })),
   ...Object.entries(actions).map(([name, d]) => ({ name: `fractal.action.${name}`, description: d.description, inputSchema: d.schema.json, annotations: { readOnlyHint: false } })),
@@ -25,10 +32,22 @@ export class McpAdapter {
   #ready = false;
   #subscribed = new Set<string>();
   #emit: (message: unknown) => void;
-  #unsubscribe: () => void;
-  #unsubscribeContext: () => void;
-  constructor(service: ProjectService, emit: (message: unknown) => void) {
-    this.#service = service; this.#emit = emit;
+  #unsubscribe: () => void = () => {};
+  #unsubscribeContext: () => void = () => {};
+  #live?: LiveMcp;
+  constructor(service: ProjectService, emit: (message: unknown) => void, live?: LiveMcp) {
+    this.#service = service; this.#emit = emit; this.#live = live;
+    this.#watch();
+  }
+  replaceService(service: ProjectService) {
+    this.close();
+    this.#service = service;
+    this.#subscribed.clear();
+    this.#watch();
+    if (this.#ready && this.#live) this.#emit({ jsonrpc: "2.0", method: "notifications/resources/list_changed" });
+  }
+  #watch() {
+    const service = this.#service;
     this.#unsubscribe = service.app.subscribe(() => {
       if (!this.#ready) return;
       for (const uri of this.#subscribed) this.#emit({ jsonrpc: "2.0", method: "notifications/resources/updated", params: { uri } });
@@ -57,21 +76,47 @@ export class McpAdapter {
         const p = request.params;
         if (!p || typeof p.protocolVersion !== "string" || !p.capabilities || typeof p.capabilities !== "object" || !p.clientInfo || typeof p.clientInfo !== "object") return this.#error(requestId, -32602, "Invalid initialization params");
         this.#initialized = true;
-        return this.#result(requestId, { protocolVersion: MCP_VERSION, capabilities: { tools: {}, resources: { subscribe: true } }, serverInfo: { name: "fractal-phase2", version: "0.1.0" }, instructions: "Transient test adapter; no native audio, provider, GUI or automatic save." });
+        return this.#result(requestId, {
+          protocolVersion: MCP_VERSION,
+          capabilities: { tools: {}, resources: { subscribe: true, ...(this.#live ? { listChanged: true } : {}) } },
+          serverInfo: { name: this.#live ? "fractal-composer" : "fractal-phase2", version: "0.1.0" },
+          instructions: this.#live
+            ? "Read project and context before editing. Use project ticks and stable IDs. The live Composer shares transport, revision and undo. Use fractal.capabilities for project commands and fractal.live.modules for current module definitions."
+            : "Transient test adapter; no native audio, provider, GUI or automatic save.",
+        });
       }
       if (!this.#ready) return this.#error(requestId, -32002, "Initialize and send initialized notification first");
       const params = request.params ?? {};
-      if (request.method === "tools/list") return this.#result(requestId, { tools });
+      if (request.method === "tools/list") return this.#result(requestId, { tools: [
+        ...tools, ...(this.#live?.tools ?? []).map(tool => ({
+          name: tool.name, description: tool.description, inputSchema: tool.schema.json,
+          annotations: { readOnlyHint: tool.readOnly ?? false },
+        })),
+      ] });
       if (request.method === "tools/call") {
         const name = str().parse(params.name);
-        if (!tools.some(tool => tool.name === name)) return this.#error(requestId, -32602, "Unknown tool");
+        const live = this.#live?.tools.find(tool => tool.name === name);
+        if (!live && !tools.some(tool => tool.name === name)) return this.#error(requestId, -32602, "Unknown tool");
         try {
           let result;
-          if (name === "fractal.execute") { const args = editSchema.parse(params.arguments); result = await this.#service.app.execute(args.envelope, args.preview); }
-          else if (name.startsWith("fractal.action.")) result = this.#service.act({ type: name.slice("fractal.action.".length), args: params.arguments ?? {} });
+          if (live) result = await live.run(live.schema.parse(params.arguments ?? {}));
+          else if (name === "fractal.execute") {
+            const { envelope, preview } = editSchema.parse(params.arguments);
+            result = this.#live ? await this.#live.execute(envelope, preview) : await this.#service.app.execute(envelope, preview);
+          }
+          else if (name.startsWith("fractal.action.")) {
+            const action = { type: name.slice("fractal.action.".length), args: params.arguments ?? {} };
+            result = this.#live?.act ? this.#live.act(action) : this.#service.act(action);
+          }
           else result = this.#service.query({ type: name.slice("fractal.".length), args: params.arguments ?? {} });
           return this.#result(requestId, { content: [{ type: "text", text: JSON.stringify(result) }] });
-        } catch (error) { return this.#result(requestId, { isError: true, content: [{ type: "text", text: JSON.stringify(errorData(error)) }] }); }
+        } catch (error) {
+          const failure = errorData(error);
+          const detail = failure.code === "STALE_REVISION" && this.#live ? {
+            ...failure, projectId: this.#service.app.snapshot().id, revision: this.#service.app.snapshot().revision,
+          } : failure;
+          return this.#result(requestId, { isError: true, content: [{ type: "text", text: JSON.stringify(detail) }] });
+        }
       }
       const projectUri = `fractal://project/${this.#service.app.snapshot().id}`, contextUri = `fractal://context/${this.#service.app.snapshot().id}`;
       if (request.method === "resources/list") return this.#result(requestId, { resources: [
@@ -90,15 +135,17 @@ export class McpAdapter {
   #result(id: string | number, result: unknown) { return { jsonrpc: "2.0", id, result }; }
   #error(id: string | number | null, code: number, message: string, data?: unknown) { return { jsonrpc: "2.0", id, error: { code, message, ...(data ? { data } : {}) } }; }
 }
-export async function serveStdio(service: ProjectService, input: Readable, output: Writable): Promise<void> {
+type RpcHandler = { handle(value: unknown): Promise<unknown | undefined>; close(): void | Promise<void> };
+export async function runStdio(connect: (send: (value: unknown) => Promise<void>) => RpcHandler, input: Readable, output: Writable): Promise<void> {
   let writes = Promise.resolve();
   const send = (value: unknown) => {
     const line = JSON.stringify(value) + "\n";
     writes = writes.then(() => new Promise<void>((resolve, reject) => output.write(line, error => error ? reject(error) : resolve())));
     // Observe failures immediately, including notifications emitted before reply.
     void writes.catch(() => input.destroy());
+    return writes;
   };
-  const adapter = new McpAdapter(service, send);
+  const adapter = connect(send);
   let buffered = Buffer.alloc(0);
   try {
     for await (const chunk of input) {
@@ -116,7 +163,10 @@ export async function serveStdio(service: ProjectService, input: Readable, outpu
     }
     if (buffered.length) send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Truncated final frame" } });
     await writes;
-  } finally { adapter.close(); }
+  } finally { await adapter.close(); }
+}
+export function serveStdio(service: ProjectService, input: Readable, output: Writable): Promise<void> {
+  return runStdio(send => new McpAdapter(service, send), input, output);
 }
 export async function main(args = process.argv.slice(2)) {
   if (args.length > 1) fail("INVALID", "usage: node src/mcp.ts [existing-project.fractal]");

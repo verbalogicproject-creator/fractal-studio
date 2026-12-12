@@ -23,11 +23,12 @@ import { Face as FmFace } from "../../../instruments-plugins/fm/editor/index.tsx
 import { Playlist } from "./Playlist.tsx";
 import { TimeMarks, useTimeMarks, useWidth, type Placement, type TimeRange } from "./Timeline.tsx";
 import { barAt } from "../../packages/engine/musical-grid.ts";
-import { MAX_FX_CHANNEL, mixerChannelNumbers, type Project, type Module, type Note } from "../../packages/project/src/model.ts";
+import { MAX_FX_CHANNEL, mixerChannelNumbers, type Project, type Module, type Note, type Entity } from "../../packages/project/src/model.ts";
 import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
 
-type State = { kickCurves?: boolean; samples?: boolean; stretch?: boolean; presets?: Record<string, FactoryPreset[]>; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; looping?: boolean; loopUnderruns?: number; streamUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: { recent: { sequence: number; controlId: string; status: string }[] } };
+type WorkspaceContext = { selection: (Entity & { available: boolean })[]; focus: string; range: TimeRange };
+type State = { observation?: number; workspaceStamp?: number; workspaceActor?: string; agent?: { available: boolean; enabled: boolean }; kickCurves?: boolean; samples?: boolean; stretch?: boolean; presets?: Record<string, FactoryPreset[]>; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; looping?: boolean; loopUnderruns?: number; streamUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: WorkspaceContext & { recent: { sequence: number; controlId: string; status: string }[] } };
 const rackInstruments = [{ id: "studio.synth.kick", name: "Kick" }, { id: "studio.synth.psybass", name: "Psy Bass" }, { id: "studio.synth.fm", name: "FM Synth Pro" }];
 
 type MenuAction = { label: string; run: () => void; disabled?: boolean };
@@ -174,6 +175,17 @@ function Composer({ initial }: { initial: State }) {
   const [automationId, setAutomation] = useState("");
   const [playlistId, setPlaylistId] = useState("");
   const [selectionRange, setSelectionRange] = useState<TimeRange>();
+  const latestWorkspace = useRef(-1), workspaceTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  function publishWorkspace(entities: Entity[], focus: string, range?: TimeRange) {
+    if (!stateRef.current.agent?.enabled) return;
+    clearTimeout(workspaceTimer.current);
+    const { id: projectId, revision: expectedRevision } = stateRef.current.project;
+    workspaceTimer.current = setTimeout(() => {
+      void api("workspace", { projectId, expectedRevision, focus, selected: entities, range: range ?? { start: 0, end: 0 } })
+        .catch(() => {}); // Refreshes reconcile an edit that overtakes a transient selection.
+    }, 70);
+  }
+  useEffect(() => () => clearTimeout(workspaceTimer.current), []);
   const [pianoZoom, setPianoZoom] = useState(1);
   const [pianoRuler, pianoWidth] = useWidth<HTMLDivElement>();
   const [menu, setMenu] = useState<Menu | null>(null);
@@ -198,7 +210,18 @@ function Composer({ initial }: { initial: State }) {
   async function history(operation: "undo" | "redo") { const p = stateRef.current.project; await api("command", { projectId: p.id, expectedRevision: p.revision, key: uid(operation), label: operation, operation, commands: [] }); await refresh(); setNotice(`${operation} · shared application history`); }
   useEffect(() => {
     let active = true, timer: ReturnType<typeof setTimeout>;
-    async function tick() { try { if (stateRef.current.native.playing) { await api("transport", { action: "status" }); if (active) await refresh(); } } catch (error) { if (active) setNotice(String(error)); } if (active) timer = setTimeout(tick, 350); }
+    async function tick() {
+      try {
+        if (stateRef.current.native.playing) {
+          await api("transport", { action: "status" });
+          if (active) await refresh();
+        } else if (stateRef.current.agent?.enabled) {
+          const next = await api("observe");
+          if (active && next.observation !== stateRef.current.observation) await refresh();
+        }
+      } catch (error) { if (active) setNotice(String(error)); }
+      if (active) timer = setTimeout(tick, 350);
+    }
     timer = setTimeout(tick, 350); return () => { active = false; clearTimeout(timer); };
   }, []);
   useEffect(() => { const handler = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); invoke(async () => { await api("save", {}); await refresh(); setNotice("Project saved to the preview's project folder."); }); } }; window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler); }, []);
@@ -215,6 +238,33 @@ function Composer({ initial }: { initial: State }) {
   const instances = [...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)], editor = instances.find(m => m.id === editorId), definition = state.definitions.find(d => d.id === editor?.moduleId);
   const editorSource = p.sources.find(item => item.instrument.id === editorId);
   const editorMixer = editorSource?.mixerId ?? p.mixers.find(item => item.inserts.some(fx => fx.id === editorId))?.id;
+  useEffect(() => {
+    const stamp = state.workspaceStamp ?? 0;
+    if (stamp <= latestWorkspace.current) return;
+    latestWorkspace.current = stamp;
+    if (state.workspaceActor !== "mcp") return;
+    const { context } = state;
+    setSelectionRange(context.range.end > context.range.start ? context.range : undefined);
+    const chosen = context.selection.find(item => item.available);
+    if (chosen?.kind === "placement") {
+      const placed = p.placements.find(item => item.id === chosen.id);
+      if (placed) {
+        setPlaylistId(placed.id);
+        if (placed.kind === "pattern") { setClip(placed.id); setNote(""); }
+        if (placed.kind === "automation") setAutomation(placed.id);
+      }
+    }
+    if (chosen?.kind === "note") {
+      const pattern = p.patterns.find(item => item.notes.some(note => note.id === chosen.id));
+      const placed = p.placements.find(item => item.kind === "pattern" && item.contentId === pattern?.id);
+      const note = pattern?.notes.find(item => item.id === chosen.id);
+      if (placed && note) { setClip(placed.id); setSource(note.sourceId); setNote(note.id); }
+    }
+    if (chosen?.kind === "source") { setSource(chosen.id); setNote(""); }
+    if (["playlist", "rack", "piano", "automation", "mixer", "context"].includes(context.focus)) {
+      desktop.open(context.focus as Parameters<typeof desktop.open>[0]);
+    }
+  }, [state.workspaceStamp, state.workspaceActor, state.context, p, desktop]);
   const fxNumbers = useMemo(() => mixerChannelNumbers(p.mixers), [p.mixers]);
   const editorNumber = editorMixer === undefined ? undefined : fxNumbers.get(editorMixer);
   async function routeInstrument(instrument: Project["sources"][number], number: number) {
@@ -241,6 +291,7 @@ function Composer({ initial }: { initial: State }) {
   }
   function selectPlacement(item: Placement) {
     setPlaylistId(item.id);
+    publishWorkspace([{ kind: "placement", id: item.id }], "playlist", selectionRange);
     if (item.kind === "pattern") { setClip(item.id); setNote(""); }
     if (item.kind === "automation") setAutomation(item.id);
   }
@@ -298,7 +349,7 @@ function Composer({ initial }: { initial: State }) {
   function editAction(label: string, commands: () => Command[], disabled = false): MenuAction {
     return { label, disabled: busy || disabled, run: () => invoke(() => send(commands(), label, p.revision)) };
   }
-  function openNotes(id: string) { setSource(id); setNote(""); desktop.open("piano"); }
+  function openNotes(id: string) { setSource(id); setNote(""); desktop.open("piano"); publishWorkspace([{ kind: "source", id }], "piano", selectionRange); }
   function addNote(pitch: number, start: number) {
     if (!pattern || !source || start >= pattern.length) return;
     invoke(() => send([{ type: "note.add", args: { patternId: pattern.id, note: { id: uid("note"), sourceId: source.id, start, duration: Math.min(220, pattern.length - start), pitch, velocity: .8 } } }], "Draw note", p.revision));
@@ -412,6 +463,10 @@ function Composer({ initial }: { initial: State }) {
       <button disabled={busy} onClick={() => file.current?.click()}>Open project</button>
       <button disabled={busy} onClick={() => setFilesOpen(!filesOpen)} aria-expanded={filesOpen}>Project tools</button>
       <button disabled={busy} onClick={() => invoke(() => exportWav())}>Export WAV</button>
+      {state.agent?.available && <button type="button" disabled={busy} aria-pressed={state.agent.enabled}
+        onClick={() => invoke(async () => { await api("mcp", { enabled: !state.agent?.enabled }); await refresh(); })}>
+        {state.agent.enabled ? "Disconnect MCP" : "Connect MCP"}
+      </button>}
       <button disabled={busy} onClick={() => setRangeOpen(!rangeOpen)} aria-expanded={rangeOpen}>Range</button>
       <input ref={file} type="file" accept=".fractal,.json" hidden onChange={event => {
         const selected = event.currentTarget.files?.[0]; event.currentTarget.value = "";
@@ -449,7 +504,11 @@ function Composer({ initial }: { initial: State }) {
     <div className="desktop-shell browser-hidden"><main className="desktop-canvas" ref={desktop.canvas} aria-label="Fractal composition desktop">
       <DesktopWindow id="playlist" onInteraction={observe} subtitle="Arrangement">
         <Playlist project={p} chosenId={p.placements.some(item => item.id === playlistId) ? playlistId : clip?.id}
-          range={selectionRange} onRange={setSelectionRange} select={selectPlacement} open={openPlacement} busy={busy}
+          range={selectionRange} onRange={range => {
+            setSelectionRange(range);
+            const section = range && p.sections.find(item => item.start === range.start && item.start + item.duration === range.end);
+            publishWorkspace(section ? [{ kind: "section", id: section.id }] : [], "playlist", range);
+          }} select={selectPlacement} open={openPlacement} busy={busy}
           stretchAvailable={state.stretch} importAudio={state.samples ? (file, start, mixerId) => invoke(() => importAudio(file, start, mixerId)) : undefined}
           submit={(edits, label) => invoke(() => send(edits, label))} menu={menuHandlers} playTick={playTick ?? 0} playing={playTick !== undefined}/>
       </DesktopWindow>
@@ -479,7 +538,7 @@ function Composer({ initial }: { initial: State }) {
         { label: "Open instrument", run: () => { setSource(s.id); setNote(""); setEditor(s.instrument.id); } },
         { label: "Open piano roll", run: () => openNotes(s.id) },
         { label: "Show mixer", run: () => desktop.open("mixer") },
-      ])} onClick={() => { setSource(s.id); setNote(""); setEditor(s.instrument.id); }}>{s.name}</button><div className="step-grid">{Array.from({ length: 16 }, (_, step) => <button key={step} disabled={busy} className={`step ${pattern?.notes.some(n => n.sourceId === s.id && n.start === step * 240) ? "on" : ""}`} aria-label={`${s.name} step ${step + 1}`} onClick={() => toggleStep(s.id, step)}>{step + 1}</button>)}</div></div>)}<p className="browser-note">Notes are real application data. Pattern repeats share their notes until Make unique.</p></div></DesktopWindow>
+      ])} onClick={() => { setSource(s.id); setNote(""); setEditor(s.instrument.id); publishWorkspace([{ kind: "source", id: s.id }], "rack", selectionRange); }}>{s.name}</button><div className="step-grid">{Array.from({ length: 16 }, (_, step) => <button key={step} disabled={busy} className={`step ${pattern?.notes.some(n => n.sourceId === s.id && n.start === step * 240) ? "on" : ""}`} aria-label={`${s.name} step ${step + 1}`} onClick={() => toggleStep(s.id, step)}>{step + 1}</button>)}</div></div>)}<p className="browser-note">Notes are real application data. Pattern repeats share their notes until Make unique.</p></div></DesktopWindow>
       <DesktopWindow id="piano" onInteraction={observe} subtitle={pattern?.name}><div className="composer-piano">
         <div className="timeline-tools"><select aria-label="Piano roll source" value={source?.id} onChange={e => { setSource(e.target.value); setNote(""); }}>{p.sources.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
           <label>Zoom <select aria-label="Piano roll zoom" value={pianoZoom} onChange={event => setPianoZoom(Number(event.target.value))}><option value={1}>Fit</option><option value={2}>2×</option><option value={4}>4×</option></select></label>
@@ -497,9 +556,11 @@ function Composer({ initial }: { initial: State }) {
       }} onClick={event => { if (busy || !pattern || !source || event.target !== event.currentTarget) return; const box = event.currentTarget.getBoundingClientRect(), start = Math.round(snapGrid((event.clientX - box.left) / box.width * pattern.length / 960, .25) * 960); if (start + 220 <= pattern.length) invoke(() => send([{ type: "note.add", args: { patternId: pattern.id, note: { id: uid("note"), sourceId: source.id, start, duration: 220, pitch, velocity: .8 } } }], "Draw note")); }}>{notes.filter(n => n.pitch === pitch).map(n => <button key={n.id} aria-label={`Select note ${n.id}`} {...menuHandlers(pitchName(n.pitch), [
         { label: "Edit note", run: () => setNote(n.id) },
         editAction("Delete note", () => [{ type: "note.remove", args: { noteId: n.id } }]),
-      ])} className={selected?.id === n.id ? "selected" : ""} style={{ left: `${n.start / pattern.length * 100}%`, width: `${n.duration / pattern.length * 100}%` }} onClick={() => setNote(n.id)}>{pitchName(n.pitch)}</button>)}</div></div>)}</div></div>{selected && <NoteFields key={`${selected.id}:${p.revision}`} note={selected} disabled={busy} commit={note => invoke(() => send([{ type: "note.edit", args: { noteId: selected.id, start: note.start, duration: note.duration, pitch: note.pitch, velocity: note.velocity } }], "Edit note"))} remove={() => invoke(() => send([{ type: "note.remove", args: { noteId: selected.id } }], "Delete note"))}/>}</div></DesktopWindow>
+      ])} className={selected?.id === n.id ? "selected" : ""} style={{ left: `${n.start / pattern.length * 100}%`, width: `${n.duration / pattern.length * 100}%` }} onClick={() => { setNote(n.id); publishWorkspace([{ kind: "note", id: n.id }], "piano", selectionRange); }}>{pitchName(n.pitch)}</button>)}</div></div>)}</div></div>{selected && <NoteFields key={`${selected.id}:${p.revision}`} note={selected} disabled={busy} commit={note => invoke(() => send([{ type: "note.edit", args: { noteId: selected.id, start: note.start, duration: note.duration, pitch: note.pitch, velocity: note.velocity } }], "Edit note"))} remove={() => invoke(() => send([{ type: "note.remove", args: { noteId: selected.id } }], "Delete note"))}/>}</div></DesktopWindow>
       <DesktopWindow id="mixer" onInteraction={observe} subtitle="Channels, groups and returns">
         <MixerPanel project={p} definitions={state.definitions} busy={busy} edit={setEditor}
+          focus={id => publishWorkspace([{ kind: "mixer", id }], "mixer", selectionRange)}
+          selectedId={state.workspaceActor === "mcp" ? state.context.selection.find(item => item.kind === "mixer" && item.available)?.id : undefined}
           submit={(edits, label) => invoke(() => send(edits, label))}/>
       </DesktopWindow>
       <DesktopWindow id="automation" onInteraction={observe} subtitle={automation?.name}><div className="composer-automation">
