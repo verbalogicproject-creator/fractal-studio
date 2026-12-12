@@ -104,3 +104,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET fractal_clap_probe)
     target_link_libraries(fractal_clap_editor_probe PRIVATE X11::X11 Threads::Threads ${CMAKE_DL_LIBS})
   endif()
 endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND FRACTAL_VST3_SDK)
+  find_package(X11 QUIET)
+  if(X11_FOUND)
+    add_executable(fractal_vst3_editor_probe native/vst3_editor_probe.cpp
+      "${FRACTAL_VST3_SDK}/public.sdk/source/vst/hosting/module_linux.cpp"
+      "${FRACTAL_VST3_SDK}/public.sdk/source/vst/hosting/plugprovider.cpp")
+    target_link_libraries(fractal_vst3_editor_probe PRIVATE sdk_hosting X11::X11 Threads::Threads)
+  endif()
+endif()
+
+if(TARGET fractal_vst3_editor_probe)
+  add_executable(fractal_vst3_editor_contract_test native/vst3_editor_contract_test.cpp
+    "${FRACTAL_VST3_SDK}/public.sdk/source/vst/hosting/module_linux.cpp"
+    "${FRACTAL_VST3_SDK}/public.sdk/source/vst/hosting/plugprovider.cpp")
+  target_link_libraries(fractal_vst3_editor_contract_test PRIVATE sdk_hosting X11::X11 Threads::Threads)
+endif()
