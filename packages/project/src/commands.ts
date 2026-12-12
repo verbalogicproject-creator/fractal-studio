@@ -59,6 +59,21 @@ export const commands = {
     if (instance.state && typeof instance.state === "object" && !Array.isArray(instance.state) && instance.state.sdkVersion === 1) fail("INVALID", "pinned module state requires typed parameter edits or an explicit migration");
     instance.state = a.state; instance.stateVersion = a.stateVersion;
   }),
+  "kick.curves": define("Set both Kick curves and shared duration in one edit", object({
+    instanceId: id, curves: object({ version: num(1, 1, true), durationMs: num(20, 3000),
+      pitch: array(object({ time: num(0, 1), value: num(20, 12000), bend: num(-1, 1) }), 8),
+      amp: array(object({ time: num(0, 1), value: num(0, 1), bend: num(-1, 1) }), 8),
+    }),
+  }), "instance", "instanceId", (p, { instanceId, curves }) => {
+    const instance = find(p.sources.map(s => s.instrument), instanceId);
+    const state = instance.state;
+    if (instance.kind !== "builtin" || instance.moduleId !== "studio.synth.kick" || !state || typeof state !== "object" || Array.isArray(state) || state.sdkVersion !== 1) fail("INVALID", "Curve editing requires a pinned Kick instance");
+    for (const points of [curves.pitch, curves.amp]) {
+      if (points.length < 2 || points[0].time !== 0 || points.at(-1)?.time !== 1 || points.some((point, i) => i > 0 && point.time - points[i - 1].time < .0001)) fail("INVALID", "Curve times must increase between both endpoints");
+    }
+    if (curves.amp[0].value !== 0 || curves.amp.at(-1)?.value !== 0) fail("INVALID", "Amp endpoints must be silent");
+    state.kickCurves = curves;
+  }),
   "instance.parameters": define("Edit pinned module base parameters atomically; XY pairs share one envelope", object({ instanceId: id, values: array(object({ parameterId: id, value: num(-Number.MAX_VALUE, Number.MAX_VALUE) }), 128) }), "instance", "instanceId", (p, a) => {
     const instance = find([...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)], a.instanceId);
     const state = instance.state;

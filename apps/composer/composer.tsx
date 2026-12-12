@@ -1,3 +1,5 @@
+import { KickCurveEditor } from "../../../instruments-plugins/kick/editor/KickCurveEditor.tsx";
+import type { KickCurves } from "../../../instruments-plugins/kick/curve-state.ts";
 /// <reference path="../../../module-sdk/ui/css.d.ts" />
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -14,7 +16,7 @@ import type { Project, Module, Note } from "../../packages/project/src/model.ts"
 import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
 
-type State = { project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: { recent: { sequence: number; controlId: string; status: string }[] } };
+type State = { kickCurves?: boolean; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: { recent: { sequence: number; controlId: string; status: string }[] } };
 type MenuAction = { label: string; run: () => void; disabled?: boolean };
 type Menu = { x: number; y: number; title: string; actions: MenuAction[]; anchor: HTMLElement };
 
@@ -127,6 +129,12 @@ function Composer({ initial }: { initial: State }) {
     if (!pattern || !source || start >= pattern.length) return;
     invoke(() => send([{ type: "note.add", args: { patternId: pattern.id, note: { id: uid("note"), sourceId: source.id, start, duration: Math.min(220, pattern.length - start), pitch, velocity: .8 } } }], "Draw note", p.revision));
   }
+  const bass = p.sources.find(item => item.instrument.moduleId === "studio.synth.psybass");
+  const bassOnsets = p.placements.filter(item => item.kind === "pattern").flatMap(item => {
+    const notes = p.patterns.find(pattern => pattern.id === item.contentId)?.notes ?? [];
+    return notes.filter(note => note.sourceId === bass?.id && note.start >= item.offset && note.start < item.offset + item.duration).map(note => item.start + note.start - item.offset);
+  });
+  const bassOnsetMs = p.tempo.length === 1 && bassOnsets.length ? Math.min(...bassOnsets) * 60000 / (960 * p.tempo[0].bpm) : undefined;
   const observe = () => {};
   return <div className="app studio-app composer-app">
     <header className="topbar"><div className="brand"><span className="brand-mark">F</span><div><span className="wordmark">FRACTAL</span><span className="subtitle">NATIVE COMPOSITION PREVIEW</span></div></div><div className="project-heading"><strong>{p.name}</strong><small>{state.saved ? "Saved" : "In memory"} · revision {p.revision}</small></div><div className="transport"><button disabled={busy} onClick={() => invoke(async () => { await api("transport", { action: "play" }); await refresh(); setNotice("Playing native project audio. Structural edits pause; module parameter commits deliver live."); })}>▶ Play song</button><button disabled={busy || !state.native.playing} onClick={() => invoke(async () => { await api("transport", { action: "stop" }); await refresh(); })}>■ Stop</button><output>{(state.native.frame / 48000).toFixed(1)} s</output><span>{p.tempo[0].bpm} BPM</span></div></header>
@@ -157,7 +165,16 @@ function Composer({ initial }: { initial: State }) {
       <DesktopWindow id="automation" onInteraction={observe} subtitle="Engine delivery increment in progress"><div className="composer-panel"><h2>Automation</h2><p>Stored curves are compiled into native control events. Capture and Touch takeover controls are still being connected.</p></div></DesktopWindow>
       <DesktopWindow id="context" onInteraction={observe} subtitle="Application state and actual host telemetry"><div className="composer-panel"><h2>Native playback</h2><p>{state.native.playing ? "Playing" : "Stopped"} · {state.native.callbacks} callbacks</p><p>Over-budget callbacks: {state.native.overBudget ?? 0}<br/>Output guard clipped samples: {state.native.clippedSamples ?? 0}</p><p>Full platform/performance qualification and human listening remain pending.</p><h3>Recent application gestures</h3>{state.context.recent.map(g => <p key={g.sequence}>{g.controlId} · {g.status}</p>)}</div></DesktopWindow>
     </main></div>
-    {editor && definition && <div className="composer-modal" role="dialog" aria-modal="true" aria-label={`${definition.id} editor`}><div className="composer-module"><header><strong>{p.sources.find(s => s.instrument.id === editor.id)?.name ?? "Pro EQ"}</strong><button onClick={() => setEditor("")}>Close module</button></header><ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice}/></div></div>}
+    {editor && definition && <div className="composer-modal" role="dialog" aria-modal="true" aria-label={`${definition.id} editor`}><div className="composer-module"><header><strong>{p.sources.find(s => s.instrument.id === editor.id)?.name ?? "Pro EQ"}</strong><button onClick={() => setEditor("")}>Close module</button></header>
+      {state.kickCurves && editor.moduleId === "studio.synth.kick" && <KickCurveEditor key={`${p.id}:${editor.id}:curves`}
+        saved={(editor.state as { kickCurves?: KickCurves }).kickCurves} bassOnsetMs={bassOnsetMs}
+        commit={curves => send([{ type: "kick.curves", args: { instanceId: editor.id, curves } }], "Edit Kick curves", p.revision)}
+        render={async (withBass, curves) => {
+          const response = await fetch("/api/kick-audition", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ instanceId: editor.id, withBass, curves }) });
+          if (!response.ok) throw new Error("Native Kick audition failed");
+          return response.arrayBuffer();
+        }}/>}
+      {state.kickCurves && editor.moduleId === "studio.synth.kick" ? <details><summary>Classic controls and output shaping</summary>{(editor.state as { kickCurves?: KickCurves }).kickCurves && <p>Pitch and Amp curves control tuning and envelope. Click, drive, clipping and level remain available below.</p>}{<ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice}/>}</details> : <ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice}/>}</div></div>}
     {menu && <CompositionMenu menu={menu} close={(restoreFocus = true) => { setMenu(null); if (restoreFocus) menu.anchor.focus(); }} />}
     <footer className="bottom-status"><span role="status">{state.warning || notice}</span><span>Native48k · first integration · samples/automation capture still pending</span></footer>
   </div>;

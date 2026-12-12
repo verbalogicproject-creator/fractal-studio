@@ -4,3 +4,10 @@
 .composition-menu-title { color: #b9c4c2; padding: 4px 7px; }
 .composer-app .composition-menu button { justify-content: flex-start; text-align: left; min-height: 27px; background: transparent; border-color: transparent; }
 .composer-app .composition-menu button:focus-visible { outline-offset: -2px; background: #444b49; }
+
+.kick-curve-editor { padding: 12px; background: #202829; }
+.kick-curve-graph { display: block; width: 100%; border: 1px solid #4e5e60; background: #1b2224; touch-action: none; }
+.kick-curve-graph circle { cursor: grab; }
+.kick-curve-ruler { display: flex; justify-content: space-between; padding: 3px 0; color: #b7c5c5; }
+.kick-curve-editor input[type=number] { width: 78px; }
+.kick-curve-editor [aria-pressed=true] { border-color: #e8bc71; }

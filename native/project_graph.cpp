@@ -17,6 +17,10 @@
 #include "BassDSP.h"
 #undef FAUSTCLASS
 #include "EqDSP.h"
+#ifdef FRACTAL_KICK_CURVES
+#undef FAUSTCLASS
+#include "CurveKickDSP.h"
+#endif
 
 namespace fractal::project {
 namespace {
@@ -73,13 +77,20 @@ struct Graph::Impl {
     for(const auto& instance:p.instances) {
       require(instance.id.size()>0&&instance.id.size()<=96&&std::find(identities.begin(),identities.end(),instance.id)==identities.end(),"Duplicate/invalid native instance identity");identities.push_back(instance.id);
       require(instance.mixer>=0&&instance.mixer<int(mixers.size()),"Missing instance mixer");
-      const bool instrument=instance.module=="studio.synth.kick"||instance.module=="studio.synth.psybass";
+      const bool instrument=instance.module=="studio.synth.kick"||instance.module=="studio.synth.psybass"
+#ifdef FRACTAL_KICK_CURVES
+        ||instance.module=="studio.synth.kick.curves"
+#endif
+        ;
       require(instrument||instance.module=="studio.synth.proeq","Unsupported module");
       Node node{instrument,instance.mixer,{}};
       for(int v=0;v<(instrument?voices:1);++v) {
         auto voice=std::make_unique<Voice>();
         if(instance.module=="studio.synth.kick")voice->processor=std::make_unique<KickDSP>();
         else if(instance.module=="studio.synth.psybass")voice->processor=std::make_unique<BassDSP>();
+#ifdef FRACTAL_KICK_CURVES
+        else if(instance.module=="studio.synth.kick.curves")voice->processor=std::make_unique<CurveKickDSP>();
+#endif
         else voice->processor=std::make_unique<EqDSP>();
         voice->processor->init(48000);voice->processor->buildUserInterface(&voice->ui);
         require(voice->processor->getNumOutputs()==2&&voice->processor->getNumInputs()==(instrument?0:2),"DSP channel mismatch");

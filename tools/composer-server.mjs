@@ -1,9 +1,12 @@
 // Thin loopback preview adapter over the real application/native authority.
 // No simulated song store. Production Electron shell can consume the same service.
 import { createServer } from "node:http";
-import { readFile, writeFile, mkdir, rename } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rename, mkdtemp, rm } from "node:fs/promises";
 import { resolve, basename } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { tmpdir } from "node:os";
+import { validateKickCurves, curveUsesControl } from "../../instruments-plugins/kick/curve-state.ts";
 import { createInterface } from "node:readline";
 import { randomUUID, createHash } from "node:crypto";
 import { parseArgs } from "node:util";
@@ -13,7 +16,7 @@ import { Context, commands, errorData } from "../packages/project/src/index.ts";
 import { encode, decode, loadProject, saveProject } from "../packages/project/src/persistence.ts";
 import { createModuleAuthority } from "../../module-sdk/src/index.ts";
 
-const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" } } });
+const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false } } });
 if (!values.binary || !values.assets || !values.data) throw new Error("Supply --binary --assets --data; optional --port --backend");
 const port = Number(values.port); if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid port");
 const origin = `http://127.0.0.1:${port}`, data = resolve(values.data), assets = resolve(values.assets);
@@ -90,11 +93,38 @@ async function body(request) { let result = ""; for await (const chunk of reques
 let queue = Promise.resolve();
 async function handle(request, response) {
   if (request.headers.host !== `127.0.0.1:${port}` || request.method === "POST" && request.headers.origin !== origin) return json(response, 403, { message: "Same-origin loopback request required" });
-  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, history: app.history(), context: context.read(), native: nativeStatus, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
+  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, kickCurves: values["kick-curves"], history: app.history(), context: context.read(), native: nativeStatus, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
   if (request.method === "GET" && request.url === "/api/archive") { response.writeHead(200, { "Content-Type": "application/json", "Content-Disposition": 'attachment; filename="composition.fractal.json"' }); return response.end(encode(app)); }
   if (request.method === "POST") {
     const input = await body(request);
+    if (request.url === "/api/kick-audition" && values["kick-curves"]) {
+      const project = app.snapshot();
+      const source = project.sources.find(source => source.instrument.id === input.instanceId && source.instrument.moduleId === "studio.synth.kick");
+      if (!source || typeof input.withBass !== "boolean") throw new Error("Kick instance unavailable");
+      source.instrument.state.kickCurves = validateKickCurves(input.curves);
+      const plan = compileProject(project, catalogue), index = plan.instances.findIndex(instance => instance.id === input.instanceId);
+      if (input.withBass) {
+        plan.frames = Math.min(plan.frames, 4 * 48000);
+        plan.events = plan.events.filter(event => event.frame < plan.frames);
+      } else {
+        plan.frames = Math.ceil((input.curves.durationMs + 80) * 48);
+        plan.instances = [{ ...plan.instances[index], mixer: 0 }];
+        plan.mixers = [{ output: -1, gain: .7, pan: 0, mute: false, inserts: [] }];
+        plan.events = plan.events.filter(event => event.frame === 0 && event.instance === index && event.voice === -1).map(event => ({ ...event, instance: 0 }));
+        plan.events.push({ frame: 0, instance: 0, voice: 0, parameter: "gain", value: .8 }, { frame: 0, instance: 0, voice: 0, parameter: "gate", value: 1 });
+      }
+      const folder = await mkdtemp(resolve(tmpdir(), "fractal-kick-audition-"));
+      try {
+        const inputPath = resolve(folder, "kick.plan"), outputPath = resolve(folder, "kick.wav");
+        await writeFile(inputPath, encodePlan(plan), { flag: "wx" });
+        await promisify(execFile)(resolve(values.binary), ["render", inputPath, outputPath], { timeout: 15000 });
+        const audio = await readFile(outputPath);
+        response.writeHead(200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
+        return response.end(audio);
+      } finally { await rm(folder, { recursive: true, force: true }); }
+    }
     if (request.url === "/api/command") {
+      if (!values["kick-curves"] && input.commands?.some(command => command.type === "kick.curves")) throw new Error("Kick curve editing is unavailable in this build");
       const before = app.snapshot().revision;
       let observed = null;
       if (input.operation === "edit" && Array.isArray(input.commands) && input.commands.length) {
@@ -118,7 +148,7 @@ async function handle(request, response) {
         // An idempotent/no-op gesture can still yield a valid application receipt
         // without an affected object. Do not turn a committed edit into an error.
         const affected = receipt.affected.some(item => item.kind === "instance" && item.id === input.commands[0]?.args?.instanceId);
-        if (input.commands[0]?.type !== "instance.parameters" || affected) context.complete("completed", observed.values, Date.now(), receipt.transactionId);
+        if (!["instance.parameters", "kick.curves"].includes(input.commands[0]?.type) || affected) context.complete("completed", observed.values, Date.now(), receipt.transactionId);
         else context.complete("cancelled", observed.values, Date.now());
       }
       let deliveryWarning = "";
@@ -126,7 +156,10 @@ async function handle(request, response) {
         try {
           if (preparedRevision === before && input.operation === "edit" && input.commands.length === 1 && input.commands[0].type === "instance.parameters") {
             const edit = input.commands[0].args;
-            nativeStatus = await native.send(`params ${JSON.stringify(edit.instanceId)} ${edit.values.length} ${edit.values.map(v => `${JSON.stringify(v.parameterId)} ${v.value}`).join(" ")}`); preparedRevision = receipt.revision;
+            const current = app.snapshot().sources.find(source => source.instrument.id === edit.instanceId)?.instrument;
+            const changes = current?.state.kickCurves ? edit.values.filter(value => curveUsesControl(value.parameterId)) : edit.values;
+            if (changes.length) nativeStatus = await native.send(`params ${JSON.stringify(edit.instanceId)} ${changes.length} ${changes.map(v => `${JSON.stringify(v.parameterId)} ${v.value}`).join(" ")}`);
+            preparedRevision = receipt.revision;
           } else { nativeStatus = await native.send("pause"); preparedRevision = -1; }
         } catch (error) { deliveryWarning = `Edit kept; native delivery failed: ${error.message}`; preparedRevision = -1; }
       }

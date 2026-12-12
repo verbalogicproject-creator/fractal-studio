@@ -64,3 +64,27 @@ The connected save journey exposed a Phase2 argument-aliasing bug: mixer.add the
 insert.add in one batch mutated the earlier envelope and broke replay. applyCommand
 now clones arguments before candidate mutation; regression covers replay and input
 immutability. Failed disposable test archives are retained, never auto-repaired.
+
+## Kick curve preview
+
+Port 5196 is the isolated Kick curve trial with its own starter project. From the
+Channel rack, open Kick. Audition kick renders the waveform and plays the hit.
+Switch Pitch and Amp, double-click the plot to add a point, drag a point, or enter
+its time, value and bend. Right-click a point to remove it or straighten its next
+segment. The guide uses the first bass onset for single-tempo projects. Use
+Audition with Psy Bass for up to four seconds of the current composition. A saved
+curve edit applies to the Kick instance and is one Undo step. Saved curves select
+the curve DSP when the project is prepared. Projects without curve data use the
+classic Kick. The browser plays the native audition WAV. It does not synthesize it.
+
+Use the bounded job runner for header preparation and builds. Run
+`python3 instruments-plugins/kick/tools/prepare-curves.py --faust FAUST --out HEADER`
+from Fractal's workspace, then add `-DFRACTAL_KICK_CURVE_HEADER=HEADER` when
+configuring the native build. Start the composer server with `--kick-curves` and
+that native binary. Use the standard composer bundle command. Offline comparison
+files can be regenerated with `node daw/tools/render-kick-curves.mjs BINARY NEW_DIR`.
+
+Linux validation covered native rendering, strict UI types, 41 shared contracts,
+and the isolated browser journey (both auditions, one drag/undo, reload, null
+backend callbacks). Curve presets, the sample layer, Windows, the user's listening
+review and broader callback qualification remain open.

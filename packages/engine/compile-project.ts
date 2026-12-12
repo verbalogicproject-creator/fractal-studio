@@ -2,6 +2,7 @@
 // processing never calls JavaScript. Unsupported features fail before playback.
 import { validateProject, PPQ, type Project } from "../project/src/model.ts";
 import { instancePin, validateBase, fromNormalized, type Catalogue, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
+import { curveControls, curveModuleId, curveUsesControl } from "../../../instruments-plugins/kick/curve-state.ts";
 import { eventsInWindow, type Timeline } from "./music/schedule.ts";
 
 export interface PreparedPlan {
@@ -41,12 +42,20 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
   const instanceIndices = new Map(all.map((item, i) => [item.module.id, i]));
   const definitions = new Map<string, ModuleDefinition>();
   const events: PreparedPlan["events"] = [];
+  const curveInstances = new Set<string>();
   all.forEach(({ module: m }, instance) => {
     require(m.kind === "builtin" && supported.has(m.moduleId), `Unsupported module: ${m.moduleId}`);
     const result = catalogue.resolve(instancePin(m)); require(result.availability === "available", `Pinned module unavailable: ${m.id}`);
     definitions.set(m.id, result.definition);
     const base = validateBase(result.definition, (m.state as { params: unknown }).params);
-    for (const [parameter, value] of Object.entries(base)) events.push({ frame: 0, instance, voice: -1, parameter, value });
+    const curves = (m.state as { kickCurves?: unknown }).kickCurves;
+    if (m.moduleId === "studio.synth.kick" && curves !== undefined) {
+      curveInstances.add(m.id);
+      const controls = { ...Object.fromEntries(Object.entries(base).filter(([id]) => curveUsesControl(id))), ...curveControls(curves) };
+      for (const [parameter, value] of Object.entries(controls)) events.push({ frame: 0, instance, voice: -1, parameter, value });
+    } else {
+      for (const [parameter, value] of Object.entries(base)) events.push({ frame: 0, instance, voice: -1, parameter, value });
+    }
     if (result.definition.parameters.some(param => param.id === "bpm")) for (const tempo of p.tempo) if (tempo.tick < p.end) {
       const spec = result.definition.parameters.find(param => param.id === "bpm")!;
       require(tempo.bpm >= spec.min && tempo.bpm <= spec.max, "Tempo outside module capability");
@@ -89,6 +98,7 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
     for (let axis = 0; axis < content.targets.length; axis++) {
       const target = content.targets[axis], instance = instanceIndices.get(target.instanceId)!;
       const spec = definitions.get(target.instanceId)?.parameters.find(p => p.id === target.parameterId);
+      if (curveInstances.has(target.instanceId) && !curveUsesControl(target.parameterId)) continue;
       require(spec?.automation && spec.owner !== "host", "Automation target unavailable");
       const points = content.points; if (!points.length) continue;
       for (let tick = 0; tick < clip.duration; tick += 4) {
@@ -102,7 +112,7 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
   }
   events.sort((a, b) => a.frame - b.frame);
   require(events.length <= 200000 && events.every(e => e.frame < frames), "Prepared event bound exceeded");
-  return { frames, revision: p.revision, instances: all.map(({ module: m, mixer }) => ({ id: m.id, module: m.moduleId, mixer: mixerIndices.get(mixer)! })), mixers: ordered.map(m => ({ output: m.outputId ? mixerIndices.get(m.outputId)! : -1, gain: m.gain, pan: m.pan, mute: m.mute, inserts: m.inserts.map(fx => instanceIndices.get(fx.id)!) })), events };
+  return { frames, revision: p.revision, instances: all.map(({ module: m, mixer }) => ({ id: m.id, module: curveInstances.has(m.id) ? curveModuleId : m.moduleId, mixer: mixerIndices.get(mixer)! })), mixers: ordered.map(m => ({ output: m.outputId ? mixerIndices.get(m.outputId)! : -1, gain: m.gain, pan: m.pan, mute: m.mute, inserts: m.inserts.map(fx => instanceIndices.get(fx.id)!) })), events };
 }
 export function encodePlan(plan: PreparedPlan): string {
   const quote = (value: string) => JSON.stringify(value);
