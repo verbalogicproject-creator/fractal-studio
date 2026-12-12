@@ -34,5 +34,50 @@ int main()try{
     graph.process(repeated.data(),22000);
     check(std::memcmp(repeated.data(),reference.data(),reference.size()*sizeof(float))==0,"Rewind changed audio or retained Touch state");
   }
+  {
+    auto routed=original;
+    routed.mixers={{2,.25f,0,false,{},false,0,0,{{1,1.f,true,0}}},{2,1,0,false,{}},{-1,1,0,false,{1}}};
+    routed.instances[1].mixer=2;
+    auto pre=render(routed,317);
+    check(pre==reference,"Pre-fader send failed full-gain reference");
+    routed.mixers[0].sends[0].pre=false;
+    auto post=render(routed,317);
+    check(std::any_of(post.begin(),post.end(),[](float f){return std::abs(f)>1e-7;}),"Post-fader send silently failed");
+    check(!std::equal(post.begin(),post.end(),pre.begin()),"Pre and post fader taps were identical");
+    routed.mixers[0].mute=true;
+    auto silent=render(routed,17);
+    check(std::all_of(silent.begin(),silent.end(),[](float f){return f==0;}),"Mute leaked through send");
+    routed.mixers[0].sends[0].output=0;
+    rejects([&]{Graph graph(routed);});
+  }
+#ifdef FRACTAL_MIX_EFFECTS_TEST
+  {
+    auto compensated=original;
+    compensated.mixers={{2,1,0,false,{},true,7,0,{{1,1.f,true,0}}},{2,1,0,false,{2}},{-1,1,0,false,{1}}};
+    compensated.instances[1].mixer=2;
+    compensated.instances.push_back({"filter","studio.synth.profilter",1});
+    compensated.events.insert(compensated.events.begin(),{0,2,-1,"mix",0});
+    const auto both=render(compensated,127);
+    compensated.mixers[0].dry=false;
+    const auto filtered=render(compensated,17);
+    compensated.mixers[0].dry=true;
+    compensated.mixers[0].sends.clear();
+    const auto direct=render(compensated,511);
+    // With mix=0, Pro Filter's dry leg is delayed by exactly seven frames.
+    check(std::equal(filtered.begin(),filtered.end(),direct.begin()),"Parallel paths were not aligned");
+    for(std::size_t i=0;i<both.size();++i)check(std::abs(both[i]-2*direct[i])<4e-6f,"Aligned branches did not sum");
+  }
+  {
+    auto wet=original;
+    wet.mixers={{2,1,0,false,{},false,0,0,{{1,1.f,true,0}}},{2,1,0,false,{2}},{-1,1,0,false,{1}}};
+    wet.instances[1].mixer=2;
+    wet.instances.push_back({"delay","studio.synth.delay",1});
+    wet.events.insert(wet.events.begin(),{{0,2,-1,"sync",0},{0,2,-1,"time_ms",5},{0,2,-1,"feedback",0}});
+    const auto echo=render(wet,127);
+    auto onset=[](const auto& samples){return std::find_if(samples.begin(),samples.end(),[](float value){return std::abs(value)>1e-7;})-samples.begin();};
+    check(onset(echo)>=480&&onset(echo)<1000,"Delay return did not produce the expected wet onset");
+    check(echo==render(wet,17),"Delay return changed with callback partition");
+  }
+#endif
   std::cout<<"project graph partition/mute/bounds/identity contracts pass\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}

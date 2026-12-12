@@ -8,7 +8,12 @@
 namespace fractal::project {
 struct Instance { std::string id, module; int mixer; std::string samplePath{}; };
 // Mixers are topologically ordered: a non-master output points forward.
-struct Mixer { int output; float gain, pan; bool mute; std::vector<int> inserts; };
+struct Send { int output; float gain; bool pre; std::uint32_t delay; };
+struct Mixer {
+  int output; float gain, pan; bool mute; std::vector<int> inserts;
+  bool dry=true; std::uint32_t outputDelay=0, inputDelay=0;
+  std::vector<Send> sends{};
+};
 struct Event { std::uint64_t frame; int instance, voice; std::string parameter; float value; };
 struct Plan { std::uint64_t frames; std::vector<Instance> instances; std::vector<Mixer> mixers; std::vector<Event> events; };
 Plan readPlan(const std::string& path);

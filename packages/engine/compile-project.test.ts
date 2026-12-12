@@ -39,7 +39,7 @@ test("tempo segments affect timestamps, clipping uses placement offsets, unsuppo
   p.placements[0].offset = 300; p.placements[0].duration = 300;
   const clipped = compileProject(p, catalogue).events.filter(e => e.parameter === "gate" && e.value === 1);
   assert.equal(clipped[0].frame, 0);
-  p.mixers[0].solo = true; assert.throws(() => compileProject(p, catalogue), /not implemented/);
+  p.mixers[0].solo = true; assert.equal(compileProject(p, catalogue).events.filter(e => e.parameter === "gate" && e.value === 1).length, 2);
 });
 test("overlapping voices remain separate and exhaustion fails before publication", async () => {
   const { app, catalogue } = await fixture(), p = app.snapshot();
@@ -70,4 +70,32 @@ test("automation reaches exact points and restores base only after adjacent clip
   assert.notEqual(first, base);
   assert.equal(events.filter(event => event.frame === 32 * 25).at(-1)!.value, first);
   assert.equal(events.at(-1)!.value, base);
+});
+
+test("mixer sends align at the master and soloing the return isolates the wet branch", async () => {
+  const { app, catalogue } = await fixture(), project = app.snapshot();
+  const definition = JSON.parse(await readFile(new URL("../../../instruments-plugins/pro-filter/definition.json", import.meta.url), "utf8"));
+  catalogue.register(definition);
+  const filter = { id: "filter", kind: "builtin" as const, moduleId: definition.id, version: definition.release,
+    stateVersion: definition.stateVersion, state: initialState(definition), availability: "available" as const };
+  const group = { id: "bassBus", name: "Bass bus", kind: "group" as const, outputId: "master", gain: 1, pan: 0, mute: false, solo: false, inserts: [], sends: [] };
+  project.mixers.unshift(
+    { ...group, id: "bassStrip", kind: "channel", outputId: group.id, sends: [{ id: "sendA", targetId: "wet", gain: .3, position: "pre" }] },
+    group,
+    { ...group, id: "wet", kind: "return", inserts: [filter] },
+  );
+  project.sources[0].mixerId = "bassStrip";
+  const plan = compileProject(project, catalogue), filterIndex = plan.instances.findIndex(i => i.id === "filter");
+  assert.equal(plan.latency, 7);
+  const strip = plan.mixers[plan.instances.find(i => i.id === "bassDSP")!.mixer];
+  assert.equal(strip.route?.sends[0].pre, true);
+  assert.equal(plan.mixers[strip.output].route?.outputDelay, 7);
+  assert.equal(plan.events.filter(e => e.instance === filterIndex && e.parameter === "note_trigger" && e.value > 0).length, 2);
+  assert.match(encodePlan(plan), /^FRACTAL_PLAN 3 48000 /);
+  project.mixers.find(m => m.id === "wet")!.solo = true;
+  const isolated = compileProject(project, catalogue), source = isolated.instances.find(i => i.id === "bassDSP")!;
+  assert.equal(isolated.mixers[source.mixer].route?.dry, false);
+  assert.equal(isolated.mixers[source.mixer].route?.sends.length, 1);
+  project.mixers.find(m => m.id === "wet")!.outputId = "bassStrip";
+  assert.throws(() => compileProject(project, catalogue), /mixer routing cycle/);
 });

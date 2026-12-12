@@ -21,14 +21,14 @@ import { maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
 import { encode, decode, loadProject, saveProject } from "../packages/project/src/persistence.ts";
 import { createModuleAuthority, initialState, toNormalized } from "../../module-sdk/src/index.ts";
 
-const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false } } });
 if (!values.binary || !values.assets || !values.data) throw new Error("Supply --binary --assets --data; optional --port --backend");
 const port = Number(values.port); if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid port");
 const origin = `http://127.0.0.1:${port}`, data = resolve(values.data), assets = resolve(values.assets);
 await mkdir(data, { recursive: true });
-const definitions = await Promise.all(["kick", "psybass", "pro-eq", ...(values.samples ? ["sample-synth"] : [])].map(async folder => JSON.parse(await readFile(new URL(`../../instruments-plugins/${folder}/definition.json`, import.meta.url), "utf8"))));
+const definitions = await Promise.all(["kick", "psybass", "pro-eq", ...(values.samples ? ["sample-synth"] : []), ...(values["mix-effects"] ? ["delay", "pro-filter"] : [])].map(async folder => JSON.parse(await readFile(new URL(`../../instruments-plugins/${folder}/definition.json`, import.meta.url), "utf8"))));
 let { app, catalogue } = await createStarter(definitions);
-let diskRevisions = new Map(), warning = "", preparedRevision = -1, native = null, nativeStatus = { playing: false, frame: 0, callbacks: 0 }, planFrames = 0;
+let diskRevisions = new Map(), warning = "", preparedRevision = -1, native = null, nativeStatus = { playing: false, frame: 0, callbacks: 0 }, planFrames = 0, outputLatency = 0;
 try {
   const marker = JSON.parse(await readFile(resolve(data, "current.json"), "utf8"));
   if (typeof marker.file !== "string" || !/^session-[a-zA-Z][a-zA-Z0-9_.:-]{0,95}\.fractal\.json$/.test(marker.file)) throw new Error("Invalid recovery marker");
@@ -106,7 +106,8 @@ async function withPreparedProject(project, work) {
       await writeFile(path, encodeNativeResident(sample), { flag: "wx" });
       paths.set(hash, path);
     }
-    return await work(compileProject(prepared.project, catalogue, 1, paths), folder, prepared.maxClickFrames);
+    const tail = prepared.project.mixers.some(m => m.inserts.some(fx => fx.moduleId === "studio.synth.delay")) ? 6 : 1;
+    return await work(compileProject(prepared.project, catalogue, tail, paths), folder, prepared.maxClickFrames);
   } finally { await rm(folder, { recursive: true, force: true }); }
 }
 async function prepare(frame = 0, loopEnd = undefined) {
@@ -114,7 +115,9 @@ async function prepare(frame = 0, loopEnd = undefined) {
   await withPreparedProject(project, async (plan, folder) => {
     const path = resolve(folder, "project.plan");
     await writeFile(path, encodePlan(plan), { flag: "wx" });
-    nativeStatus = await (await getNative()).send(loopEnd === undefined ? `prepare ${JSON.stringify(path)} ${frame}` : `loop ${JSON.stringify(path)} ${frame} ${loopEnd}`);
+    const latency = plan.latency ?? 0;
+    nativeStatus = await (await getNative()).send(loopEnd === undefined ? `prepare ${JSON.stringify(path)} ${frame + latency}` : `loop ${JSON.stringify(path)} ${frame + latency} ${loopEnd + latency}`);
+    outputLatency = latency;
     preparedRevision = project.revision;
     planFrames = plan.frames;
   });
@@ -159,7 +162,7 @@ async function touchGesture(input) {
     try {
       const { content, clip, points, fallback } = touch;
       const status = await native.send("status");
-      const tick = tickAtFrame(p.tempo, status.frame, p.end);
+      const tick = tickAtFrame(p.tempo, Math.max(0, status.frame - outputLatency), p.end);
       const end = clip.offset + clip.duration, first = clip.offset;
       const last = [...points.values()].at(-1);
       const heldTick = Math.min(end - 1, clip.offset + tick - clip.start);
@@ -177,7 +180,7 @@ async function touchGesture(input) {
       try { await persist(); } catch (error) { warning = `Touch saved in memory: ${error.message}`; }
       await releaseTouch();
       if (status.playing && status.frame < planFrames) {
-        try { await prepare(status.frame); nativeStatus = await native.send("play"); }
+        try { await prepare(Math.max(0, status.frame - outputLatency)); nativeStatus = await native.send("play"); }
         catch (error) { preparedRevision = -1; warning = `Touch kept; playback refresh failed: ${error.message}`; }
       }
       return receipt;
@@ -186,7 +189,7 @@ async function touchGesture(input) {
   if (input.action !== "update" || !native || native.dead || preparedRevision !== p.revision || input.revision !== p.revision || input.projectId !== p.id) throw new Error("Play the current project to capture Touch automation");
   if (activeTouch && activeTouch.key !== input.key) throw new Error("Another Touch gesture is active");
   const status = await native.send("status");
-  const tick = tickAtFrame(p.tempo, status.frame, p.end);
+  const tick = tickAtFrame(p.tempo, Math.max(0, status.frame - outputLatency), p.end);
   if (!status.playing || tick >= p.end) {
     if (activeTouch?.key === input.key) return { frame: status.frame };
     throw new Error("Play within the song to capture automation");
@@ -244,7 +247,7 @@ async function switchProject(candidate) {
 }
 async function handle(request, response) {
   if (request.headers.host !== `127.0.0.1:${port}` || request.method === "POST" && request.headers.origin !== origin) return json(response, 403, { message: "Same-origin loopback request required" });
-  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: nativeStatus, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
+  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: { ...nativeStatus, frame: Math.max(0, nativeStatus.frame - outputLatency) }, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
   if (request.method === "GET" && request.url === "/api/archive") { response.writeHead(200, { "Content-Type": "application/json", "Content-Disposition": 'attachment; filename="composition.fractal.json"' }); return response.end(encode(app)); }
   if (request.method === "GET" && request.url === "/api/bundle") {
     const bundle = await encodeBundle(app, residentDirectory);
@@ -422,10 +425,12 @@ async function handle(request, response) {
       const project = app.snapshot();
       const range = input.range;
       if (range && (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) || range.start < 0 || range.start >= range.end || range.end > project.end)) throw new Error("Export range is outside the song");
-      const rangeFrames = range ? [frameAtTick(project.tempo, range.start), frameAtTick(project.tempo, range.end)].map(String) : [];
       return await withPreparedProject(project, async (plan, folder) => {
       const key = randomUUID(), path = resolve(folder, `export-${key}.plan`), file = `export-${range ? "range-" : ""}${key}.wav`;
       await writeFile(path, encodePlan(plan), { flag: "wx" });
+      const latency = plan.latency ?? 0;
+      const rangeFrames = range ? [frameAtTick(project.tempo, range.start) + latency, frameAtTick(project.tempo, range.end) + latency].map(String)
+        : latency ? [String(latency), String(plan.frames)] : [];
       const child = spawn(resolve(values.binary), ["render", path, resolve(data, file), ...rangeFrames], { stdio: ["ignore", "pipe", "pipe"] });
       let message = ""; child.stderr.on("data", chunk => { if (message.length < 8192) message += chunk; }); child.stdout.resume();
       const timer = setTimeout(() => child.kill("SIGTERM"), 120000);

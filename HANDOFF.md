@@ -1,4 +1,10 @@
-# A18 Linux composition trial
+# A19 mixer trial
+
+The Linux mixer trial on port 5208 includes group buses, pre/post-fader sends,
+returns, solo/mute, Pro Filter and Delay. See the [mixer guide and limits](docs/a19-mixer-preview.md).
+Owner listening remains open. Next milestone is the longer arrangement.
+
+## A18 Linux composition trial
 
 The Playlist and curve editor preview runs on 5206. The earlier eight-bar
 Linux/48 kHz composition trial is available on port 5202. Read the

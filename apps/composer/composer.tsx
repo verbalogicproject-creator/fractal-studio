@@ -15,6 +15,9 @@ import { snapGrid } from "../../packages/engine/music/grid.ts";
 import type { KickClick } from "../../packages/engine/kick-click.ts";
 import { tickAtFrame } from "../../packages/engine/automation.ts";
 import { AutomationEditor } from "./AutomationEditor.tsx";
+import { MixerPanel, moduleName } from "./Mixer.tsx";
+import { Face as DelayFace } from "../../../instruments-plugins/delay/editor/index.tsx";
+import { Face as ProFilterFace } from "../../../instruments-plugins/pro-filter/editor/index.tsx";
 import { Playlist } from "./Playlist.tsx";
 import { TimeMarks, useTimeMarks, useWidth, type Placement, type TimeRange } from "./Timeline.tsx";
 import { barAt } from "../../packages/engine/musical-grid.ts";
@@ -146,7 +149,12 @@ function ModuleEditor({ instance, definition, state, refresh, send, problem, ope
   }, [instance.id, definition.id]);
   useEffect(() => () => adapter.close(), [adapter]);
   useEffect(() => adapter.refresh(), [state.current.project.revision]);
-  const Face = definition.id === "studio.synth.kick" ? KickFace : definition.id === "studio.synth.psybass" ? PsyBassFace : ProEqFace;
+  const faces = {
+    "studio.synth.kick": KickFace, "studio.synth.psybass": PsyBassFace, "studio.synth.proeq": ProEqFace,
+    "studio.synth.delay": DelayFace, "studio.synth.profilter": ProFilterFace,
+  };
+  const Face = faces[definition.id as keyof typeof faces];
+  if (!Face) return <p>Module editor unavailable.</p>;
   return <Face bridge={adapter.bridge} host="vst" />;
 }
 function Composer({ initial }: { initial: State }) {
@@ -272,9 +280,9 @@ function Composer({ initial }: { initial: State }) {
       return toNormalized(spec, (current.state as { params: Record<string, number> }).params[id]);
     });
     const contentId = uid("automation"), placementId = uid("clip"), laneId = matching[0]?.laneId ?? uid("lane");
-    const moduleName = project.sources.find(source => source.instrument.id === current.id)?.name
-      ?? (definition.id === "studio.synth.proeq" ? "Pro EQ" : definition.id.split(".").at(-1));
-    const name = `${moduleName} · ${ids.map(id => definition.parameters.find(item => item.id === id)?.name).join(" / ")}`;
+    const instanceName = project.sources.find(source => source.instrument.id === current.id)?.name
+      ?? moduleName(definition.id);
+    const name = `${instanceName} · ${ids.map(id => definition.parameters.find(item => item.id === id)?.name).join(" / ")}`;
     const edits: Command[] = matching.length ? [] : [{ type: "lane.add", args: { id: laneId, name } }];
     edits.push(
       { type: "automation.add", args: { id: contentId, name, mode: "read", length: duration, targets: ids.map(parameterId => ({ instanceId: current.id, parameterId })), points: [{ tick: 0, values }, { tick: duration, values }] } },
@@ -426,7 +434,10 @@ function Composer({ initial }: { initial: State }) {
         { label: "Edit note", run: () => setNote(n.id) },
         editAction("Delete note", () => [{ type: "note.remove", args: { noteId: n.id } }]),
       ])} className={selected?.id === n.id ? "selected" : ""} style={{ left: `${n.start / pattern.length * 100}%`, width: `${n.duration / pattern.length * 100}%` }} onClick={() => setNote(n.id)}>{pitchName(n.pitch)}</button>)}</div></div>)}</div></div>{selected && <NoteFields key={`${selected.id}:${p.revision}`} note={selected} disabled={busy} commit={note => invoke(() => send([{ type: "note.edit", args: { noteId: selected.id, start: note.start, duration: note.duration, pitch: note.pitch, velocity: note.velocity } }], "Edit note"))} remove={() => invoke(() => send([{ type: "note.remove", args: { noteId: selected.id } }], "Delete note"))}/>}</div></DesktopWindow>
-      <DesktopWindow id="mixer" onInteraction={observe} subtitle="Independent channels and ordered native inserts"><div className="composer-panel">{p.mixers.map(m => <div className="composer-mixer" key={m.id}><strong>{m.name}</strong><label>Gain<input aria-label={`${m.name} gain`} type="range" min={0} max={1.5} step={.01} defaultValue={m.gain} key={`${m.id}:${p.revision}`} disabled={busy} onPointerUp={e => invoke(() => send([{ type: "mixer.level", args: { mixerId: m.id, gain: Number(e.currentTarget.value), pan: m.pan, mute: m.mute, solo: false } }], "Mixer gain"))}/></label><button disabled={busy} aria-pressed={m.mute} onClick={() => invoke(() => send([{ type: "mixer.level", args: { mixerId: m.id, gain: m.gain, pan: m.pan, mute: !m.mute, solo: false } }], "Mixer mute"))}>{m.mute ? "Unmute" : "Mute"}</button>{m.inserts.map(fx => <button key={fx.id} onClick={() => setEditor(fx.id)}>Pro EQ · {fx.id}</button>)}</div>)}<p className="browser-note">Source → its mixer → master. Structural edits currently pause playback; press Play to hear the updated graph.</p></div></DesktopWindow>
+      <DesktopWindow id="mixer" onInteraction={observe} subtitle="Channels, groups and returns">
+        <MixerPanel project={p} definitions={state.definitions} busy={busy} edit={setEditor}
+          submit={(edits, label) => invoke(() => send(edits, label))}/>
+      </DesktopWindow>
       <DesktopWindow id="automation" onInteraction={observe} subtitle={automation?.name}><div className="composer-automation">
         {automationClip && automation ? <>
           <div className="timeline-tools automation-picker"><label>Clip <select aria-label="Automation clip" value={automationClip.id} onChange={event => { setAutomation(event.target.value); setPlaylistId(event.target.value); }}>
@@ -440,7 +451,7 @@ function Composer({ initial }: { initial: State }) {
       </div></DesktopWindow>
       <DesktopWindow id="context" onInteraction={observe} subtitle="Application state and actual host telemetry"><div className="composer-panel"><h2>Native playback</h2><p>{state.native.playing ? "Playing" : "Stopped"} · {state.native.callbacks} callbacks</p><p>Over-budget callbacks: {state.native.overBudget ?? 0}<br/>Output guard clipped samples: {state.native.clippedSamples ?? 0}<br/>Loop buffer underruns: {state.native.loopUnderruns ?? 0}</p><p>Full platform/performance qualification and human listening remain pending.</p><h3>Recent application gestures</h3>{state.context.recent.map(g => <p key={g.sequence}>{g.controlId} · {g.status}</p>)}</div></DesktopWindow>
     </main></div>
-    {editor && definition && <div className="composer-modal" role="dialog" aria-modal="true" aria-label={`${definition.id} editor`}><div className="composer-module"><header><strong>{p.sources.find(s => s.instrument.id === editor.id)?.name ?? "Pro EQ"}</strong><button onClick={() => setEditor("")}>Close module</button></header>
+    {editor && definition && <div className="composer-modal" role="dialog" aria-modal="true" aria-label={`${definition.id} editor`}><div className="composer-module"><header><strong>{p.sources.find(s => s.instrument.id === editor.id)?.name ?? moduleName(definition.id)}</strong><button onClick={() => setEditor("")}>Close module</button></header>
       {state.kickCurves && editor.moduleId === "studio.synth.kick" && <>
         <KickCurveEditor key={`${p.id}:${editor.id}:curves`}
           saved={(editor.state as { kickCurves?: KickCurves }).kickCurves} bassOnsetMs={bassOnsetMs}

@@ -4,42 +4,47 @@ import { validateProject, PPQ, type Project } from "../project/src/model.ts";
 import { instancePin, validateBase, fromNormalized, type Catalogue, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import { curveControls, curveModuleId, curveUsesControl } from "../../../instruments-plugins/kick/curve-state.ts";
 import { automationGrid, curveValue, frameAtTick } from "./automation.ts";
+import { planMixer, type MixerRoute } from "./mix-routing.ts";
 import { eventsInWindow, type Timeline } from "./music/schedule.ts";
 
 export interface PreparedPlan {
   frames: number;
+  latency?: number;
   instances: { id: string; module: string; mixer: number; samplePath?: string }[];
-  mixers: { output: number; gain: number; pan: number; mute: boolean; inserts: number[] }[];
+  mixers: { output: number; gain: number; pan: number; mute: boolean; inserts: number[]; route?: MixerRoute }[];
   events: { frame: number; instance: number; voice: number; parameter: string; value: number }[];
   revision: number;
 }
+const audioEffects = new Set(["studio.synth.proeq", "studio.synth.delay", "studio.synth.profilter"]);
+const effectLatency = (module: string) => module === "studio.synth.profilter" ? 7 : 0;
 const supported = new Set(["studio.synth.kick", "studio.synth.psybass", "studio.synth.proeq", "studio.synth.samplesynth"]);
 function require(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
 export function compileProject(value: Project, catalogue: Catalogue, tailSeconds = 1, samplePaths: ReadonlyMap<string, string> = new Map()): PreparedPlan {
   const p = validateProject(value);
   require(Number.isFinite(tailSeconds) && tailSeconds >= 0 && tailSeconds <= 10, "Tail outside prototype bound");
-  require(!p.connections.length && !p.mixers.some(m => m.sends.length || m.solo), "Cables/sends/solo delivery is not implemented yet");
+  require(!p.connections.length, "Parameter cable delivery is not implemented yet");
   require(!p.placements.some(c => c.kind === "audio"), "Audio-clip delivery is not implemented yet");
   require(p.sources.length + p.mixers.reduce((n, m) => n + m.inserts.length, 0) <= 64 && p.mixers.length <= 32, "Graph exceeds prototype bounds");
   const frameAt = (tick: number) => frameAtTick(p.tempo, tick);
-  const endFrame = frameAt(p.end), frames = endFrame + Math.max(1, Math.round(tailSeconds * 48000));
+  const { ordered, indices: mixerIndices, routes, arrivals, sourceEnabled, latency } = planMixer(p, effectLatency);
+  const endFrame = frameAt(p.end), frames = endFrame + latency + Math.max(1, Math.round(tailSeconds * 48000));
   require(frames <= 48000 * 60 * 30, "Song exceeds prototype duration bound");
-  // Stable topological order of mixer outputs. App validation already rejects
-  // cycles; retain an explicit backend failure rather than silently dropping one.
-  const ordered: Project["mixers"] = [], pending = [...p.mixers];
-  while (pending.length) {
-    const index = pending.findIndex(m => !pending.some(other => other.outputId === m.id));
-    require(index >= 0, "Mixer cycle"); ordered.push(...pending.splice(index, 1));
-  }
-  const mixerIndices = new Map(ordered.map((m, i) => [m.id, i]));
   const all = [...p.sources.map(s => ({ module: s.instrument, mixer: s.mixerId })), ...ordered.flatMap(m => m.inserts.map(module => ({ module, mixer: m.id })))];
   const instanceIndices = new Map(all.map((item, i) => [item.module.id, i]));
   const definitions = new Map<string, ModuleDefinition>();
   const events: PreparedPlan["events"] = [];
   const curveInstances = new Set<string>();
   const residentPaths = new Map<string, string>();
+  const inputOffsets = new Map<number, number>();
+  for (const [index, mixer] of ordered.entries()) {
+    let position = arrivals[index];
+    for (const fx of mixer.inserts) {
+      inputOffsets.set(instanceIndices.get(fx.id)!, position);
+      position += effectLatency(fx.moduleId);
+    }
+  }
   all.forEach(({ module: m }, instance) => {
-    require(m.kind === "builtin" && supported.has(m.moduleId), `Unsupported module: ${m.moduleId}`);
+    require(m.kind === "builtin" && (supported.has(m.moduleId) || audioEffects.has(m.moduleId)), `Unsupported module: ${m.moduleId}`);
     const result = catalogue.resolve(instancePin(m)); require(result.availability === "available", `Pinned module unavailable: ${m.id}`);
     definitions.set(m.id, result.definition);
     const base = validateBase(result.definition, (m.state as { params: unknown }).params);
@@ -55,12 +60,12 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
       const controls = { ...Object.fromEntries(Object.entries(base).filter(([id]) => curveUsesControl(id))), ...curveControls(curves) };
       for (const [parameter, value] of Object.entries(controls)) events.push({ frame: 0, instance, voice: -1, parameter, value });
     } else {
-      for (const [parameter, value] of Object.entries(base)) events.push({ frame: 0, instance, voice: -1, parameter, value });
+      for (const [parameter, value] of Object.entries(base)) if (m.moduleId !== "studio.synth.delay" || parameter !== "bpm") events.push({ frame: 0, instance, voice: -1, parameter, value });
     }
     if (result.definition.parameters.some(param => param.id === "bpm")) for (const tempo of p.tempo) if (tempo.tick < p.end) {
       const spec = result.definition.parameters.find(param => param.id === "bpm")!;
       require(tempo.bpm >= spec.min && tempo.bpm <= spec.max, "Tempo outside module capability");
-      events.push({ frame: frameAt(tempo.tick), instance, voice: -1, parameter: "bpm", value: tempo.bpm });
+      events.push({ frame: frameAt(tempo.tick) + (m.moduleId === "studio.synth.delay" ? (inputOffsets.get(instance) ?? 0) : 0), instance, voice: -1, parameter: "bpm", value: tempo.bpm });
     }
   });
   const timeline: Timeline = { swing: 0, swingSubdivision: "16n", loop: { enabled: false, start: 0, end: p.end / PPQ }, tracks: p.sources.map(s => ({ id: s.id, notes: [] })) };
@@ -73,9 +78,42 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
     }
   }
   const allocation = new Map(p.sources.map(s => [s.id, { held: new Map<string, number>(), last: Array(16).fill(-1) as number[], count: 0, retrig: Array(16).fill(0) as number[] }]));
+  // Envelope inputs follow the same note edges as audio fed to the filter.
+  const noteFilters = new Map(p.sources.map(source => {
+    const index = mixerIndices.get(source.mixerId)!;
+    const targets: { instance: number; arrival: number }[] = [];
+    const reachable = new Set([index]);
+    for (let i = index; i < ordered.length; i++) {
+      if (!reachable.has(i) || ordered[i].mute) continue;
+      let input = arrivals[i];
+      for (const module of ordered[i].inserts) {
+        if (module.moduleId === "studio.synth.profilter") targets.push({ instance: instanceIndices.get(module.id)!, arrival: input });
+        input += effectLatency(module.moduleId);
+      }
+      const route = routes[i];
+      if (route.dry && route.output >= 0) reachable.add(route.output);
+      for (const send of route.sends) reachable.add(send.output);
+    }
+    return [source.id, targets] as const;
+  }));
+  const heldByFilter = new Map<number, { notes: Set<string>; counter: number }>();
   for (const e of eventsInWindow(timeline, 0, p.end / PPQ + 1 / PPQ)) {
     const source = p.sources.find(s => s.id === e.trackId)!, instance = instanceIndices.get(source.instrument.id)!;
     const state = allocation.get(source.id)!, frame = frameAt(Math.round(e.offset * PPQ));
+    if (!sourceEnabled(ordered[mixerIndices.get(source.mixerId)!])) continue;
+    for (const target of noteFilters.get(source.id) ?? []) {
+      const state = heldByFilter.get(target.instance) ?? { notes: new Set<string>(), counter: 0 };
+      const noteKey = `${source.id}:${e.noteId}`;
+      heldByFilter.set(target.instance, state);
+      const write = (parameter: string, value: number) => events.push({ frame: frame + target.arrival, instance: target.instance, voice: -1, parameter, value });
+      if (e.kind === "off") {
+        if (state.notes.delete(noteKey) && !state.notes.size) write("note_gate", 0);
+      } else {
+        state.notes.add(noteKey);
+        state.counter = state.counter % 16383 + 1;
+        write("note_gate", 1); write("note_trigger", state.counter);
+      }
+    }
     if (e.kind === "off") {
       const voice = state.held.get(e.noteId); if (voice === undefined) continue;
       events.push({ frame, instance, voice, parameter: "gate", value: 0 }); state.held.delete(e.noteId);
@@ -108,21 +146,29 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
       require(events.length + ticks.size + 1 <= 200000, "Prepared automation event bound exceeded");
       for (const tick of [...ticks].sort((a, b) => a - b)) {
         const value = fromNormalized(spec, curveValue(points, clip.offset + tick, [])[axis]);
-        events.push({ frame: frameAt(clip.start + tick), instance, voice: -1, parameter: target.parameterId, value });
+        events.push({ frame: frameAt(clip.start + tick) + (inputOffsets.get(instance) ?? 0), instance, voice: -1, parameter: target.parameterId, value });
       }
       const base = (all[instance].module.state as { params: Record<string, number> }).params[target.parameterId];
-      events.push({ frame: frameAt(clip.start + clip.duration), instance, voice: -1, parameter: target.parameterId, value: base });
+      events.push({ frame: frameAt(clip.start + clip.duration) + (inputOffsets.get(instance) ?? 0), instance, voice: -1, parameter: target.parameterId, value: base });
     }
   }
   events.sort((a, b) => a.frame - b.frame);
   require(events.length <= 200000 && events.every(e => e.frame < frames), "Prepared event bound exceeded");
-  return { frames, revision: p.revision, instances: all.map(({ module: m, mixer }) => ({ id: m.id, module: curveInstances.has(m.id) ? curveModuleId : m.moduleId, mixer: mixerIndices.get(mixer)!, ...(residentPaths.has(m.id) ? { samplePath: residentPaths.get(m.id)! } : {}) })), mixers: ordered.map(m => ({ output: m.outputId ? mixerIndices.get(m.outputId)! : -1, gain: m.gain, pan: m.pan, mute: m.mute, inserts: m.inserts.map(fx => instanceIndices.get(fx.id)!) })), events };
+  return { frames, latency, revision: p.revision, instances: all.map(({ module: m, mixer }) => ({ id: m.id, module: curveInstances.has(m.id) ? curveModuleId : m.moduleId, mixer: mixerIndices.get(mixer)!, ...(residentPaths.has(m.id) ? { samplePath: residentPaths.get(m.id)! } : {}) })), mixers: ordered.map(m => ({ output: m.outputId ? mixerIndices.get(m.outputId)! : -1, gain: m.gain, pan: m.pan, mute: m.mute, inserts: m.inserts.map(fx => instanceIndices.get(fx.id)!), route: routes[mixerIndices.get(m.id)!] })), events };
 }
 export function encodePlan(plan: PreparedPlan): string {
   const quote = (value: string) => JSON.stringify(value);
   const withSamples = plan.instances.some(instance => instance.samplePath !== undefined);
-  return [`FRACTAL_PLAN ${withSamples ? 2 : 1} 48000 ${plan.frames} ${plan.instances.length} ${plan.mixers.length} ${plan.events.length}`,
-    ...plan.instances.map(x => `${quote(x.id)} ${quote(x.module)} ${x.mixer}${withSamples ? ` ${quote(x.samplePath ?? "")}` : ""}`),
-    ...plan.mixers.map(m => `${m.output} ${m.gain} ${m.pan} ${Number(m.mute)} ${m.inserts.length} ${m.inserts.join(" ")}`),
+  const withRouting = plan.mixers.some(m => m.route && (!m.route.dry || m.route.sends.length || m.route.inputDelay || m.route.outputDelay));
+  const version = withRouting ? 3 : withSamples ? 2 : 1;
+  return [`FRACTAL_PLAN ${version} 48000 ${plan.frames} ${plan.instances.length} ${plan.mixers.length} ${plan.events.length}`,
+    ...plan.instances.map(x => `${quote(x.id)} ${quote(x.module)} ${x.mixer}${version >= 2 ? ` ${quote(x.samplePath ?? "")}` : ""}`),
+    ...plan.mixers.map(m => {
+      const base = [m.output, m.gain, m.pan, Number(m.mute), m.inserts.length, ...m.inserts];
+      if (!withRouting) return base.join(" ");
+      const route = m.route ?? { dry: true, outputDelay: 0, inputDelay: 0, sends: [] };
+      return [...base, Number(route.dry), route.outputDelay, route.inputDelay, route.sends.length,
+        ...route.sends.flatMap(send => [send.output, send.gain, Number(send.pre), send.delay])].join(" ");
+    }),
     ...plan.events.map(e => `${e.frame} ${e.instance} ${e.voice} ${quote(e.parameter)} ${e.value}`), ""].join("\n");
 }

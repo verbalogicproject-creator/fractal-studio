@@ -108,3 +108,29 @@
 @media(max-width:1000px) {
   .composer-app > .topbar { min-height:70px; }
 }
+
+.routing-mixer { display:flex; flex-direction:column; min-height:100%; background:#1c262a; }
+.routing-mixer .timeline-tools input { width:110px; }
+.routing-strips { display:flex; gap:5px; flex:none; overflow:auto; padding:9px; }
+.routing-strip { display:grid; justify-items:center; align-content:start; gap:5px; width:98px; flex:none; background:#263438; border:1px solid #435254; border-top:3px solid #587f75; border-radius:4px; padding:5px; }
+.routing-strip.routing-return { border-top-color:#bc8d59; }
+.routing-strip.routing-group { border-top-color:#91a6cc; }
+.routing-strip.active { border-color:#a4c5b4; box-shadow:0 0 0 1px #66897d inset; }
+.routing-strip > button { width:100%; text-overflow:ellipsis; overflow:hidden; display:block; font-size:11px; padding:3px 5px; }
+.routing-strip small { font-size:9px; color:#b2c7c5; }
+.routing-pan { display:flex; align-items:center; gap:3px; font-size:9px; }
+.routing-pan input { width:50px; min-height:21px; }
+.routing-fader { writing-mode:vertical-lr; direction:rtl; width:22px; height:88px; margin:1px 0; }
+.routing-strip output { font-size:9px; font-variant-numeric:tabular-nums; }
+.routing-switches { display:flex; gap:3px; }
+.composer-app .routing-switches button { min-height:20px; width:23px; padding:0; font-size:10px; }
+.composer-app .routing-switches button[aria-pressed="true"] { background:#455d48; border-color:#a9bc83; }
+.routing-detail { background:#212e33; border-top:1px solid #3e5056; padding:9px; }
+.routing-detail h2 { margin:0 0 7px; }
+.routing-fields { display:flex; flex-wrap:wrap; align-items:center; gap:7px; }
+.routing-fields label { display:flex; align-items:center; gap:5px; }
+.routing-fields input { width:56px; }
+.routing-send { margin-top:6px; padding:5px; background:#26363b; }
+.routing-inserts { display:flex; gap:8px; list-style-position:inside; padding:0; flex-wrap:wrap; }
+.routing-inserts li { display:block; }
+.routing-inserts li button { margin-right:2px; }

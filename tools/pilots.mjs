@@ -77,7 +77,7 @@ if (operation === "verify") {
     const result = await build({ entryPoints: [entry], bundle: true, format: "esm", jsx: "automatic", outfile: resolve(out, `${name}.js`), nodePaths: [dependencies], metafile: true, plugins: [{ name: "sdk-exports", setup(b) { b.onResolve({ filter: /^@fractal\/module-sdk\/ui\// }, a => ({ path: resolve(workspace, "module-sdk/ui", a.path.slice("@fractal/module-sdk/ui/".length)) })); } }] });
     for (const path of Object.keys(result.metafile.inputs)) {
       const actual = await realpath(resolve(path));
-      const permitted = [resolve(workspace, "module-sdk"), ...(operation === "composer" ? [resolve(workspace, "daw"), resolve(workspace, "instruments-plugins/kick")] : []), ...pilots.map(([folder]) => resolve(workspace, "instruments-plugins", folder, "editor")), dependencies].some(root => { const r = relative(root, actual); return !r.startsWith("..") && !isAbsolute(r); });
+      const permitted = [resolve(workspace, "module-sdk"), ...(operation === "composer" ? [resolve(workspace, "daw"), resolve(workspace, "instruments-plugins/kick"), ...["delay", "pro-filter"].map(folder => resolve(workspace, "instruments-plugins", folder, "editor"))] : []), ...pilots.map(([folder]) => resolve(workspace, "instruments-plugins", folder, "editor")), dependencies].some(root => { const r = relative(root, actual); return !r.startsWith("..") && !isAbsolute(r); });
       if (!permitted) throw new Error(`Unadmitted editor dependency: ${actual}`);
       inputs[actual] = digest(await readFile(actual));
     }

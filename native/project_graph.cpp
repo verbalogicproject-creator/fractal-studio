@@ -29,6 +29,13 @@
 #include "resident-sample.hpp"
 #endif
 
+#ifdef FRACTAL_MIX_EFFECTS
+#undef FAUSTCLASS
+#include "FractalDelayDSP.h"
+#undef FAUSTCLASS
+#include "FractalProFilterDSP.h"
+#endif
+
 namespace fractal::project {
 namespace {
 constexpr int quantum=16, voices=16;
@@ -65,16 +72,61 @@ struct Voice {
 };
 struct Node { bool instrument; int mixer; std::vector<std::unique_ptr<Voice>> voices; };
 struct Buffer { std::array<float,quantum> left{},right{}; };
+struct Alignment {
+  std::vector<std::array<float,2>> samples;
+  std::size_t cursor=0;
+  void add(Buffer& target, const Buffer& feed, int count, float gainL=1, float gainR=1) noexcept {
+    for(int i=0;i<count;++i) {
+      float left=feed.left[i]*gainL, right=feed.right[i]*gainR;
+      if(!samples.empty()) {
+        auto& delayed=samples[cursor];
+        std::swap(left,delayed[0]); std::swap(right,delayed[1]);
+        if(++cursor==samples.size())cursor=0;
+      }
+      target.left[i]+=left; target.right[i]+=right;
+    }
+  }
+  void rewind() noexcept { std::fill(samples.begin(),samples.end(),std::array<float,2>{});cursor=0; }
+};
+struct Routing {
+  Alignment input,output;
+  std::vector<Alignment> sends;
+};
+bool effect(const std::string& id) {
+  return id=="studio.synth.proeq"
+#ifdef FRACTAL_MIX_EFFECTS
+      ||id=="studio.synth.delay"||id=="studio.synth.profilter"
+#endif
+      ;
+}
 struct Change { std::uint64_t frame; float* zone; Control* control; float value; Voice* voice; bool wake; };
 }
 Plan readPlan(const std::string& path) {
   std::ifstream in(path); require(bool(in),"Cannot open prepared plan");
   std::string magic; int version, rate; std::size_t ni,nm,ne; Plan p;
   require(bool(in>>magic>>version>>rate>>p.frames>>ni>>nm>>ne),"Malformed plan header");
-  require(magic=="FRACTAL_PLAN"&&(version==1||version==2)&&rate==48000,"Unsupported native plan version/rate");
+  require(magic=="FRACTAL_PLAN"&&(version>=1&&version<=3)&&rate==48000,"Unsupported native plan version/rate");
   require(p.frames>0&&p.frames<=48000ull*60*30&&ni<=maxInstances&&nm>0&&nm<=maxMixers&&ne<=maxEvents,"Plan bounds exceeded");
-  for(std::size_t i=0;i<ni;++i) { Instance x; require(bool(in>>std::quoted(x.id)>>std::quoted(x.module)>>x.mixer),"Malformed instance");if(version==2)require(bool(in>>std::quoted(x.samplePath))&&x.samplePath.size()<4096,"Malformed resident path");p.instances.push_back(std::move(x)); }
-  for(std::size_t i=0;i<nm;++i) { Mixer m;int mute;std::size_t count;require(bool(in>>m.output>>m.gain>>m.pan>>mute>>count),"Malformed mixer");require((mute==0||mute==1)&&count<=maxInstances,"Invalid mixer flags/count");m.mute=mute;for(std::size_t j=0;j<count;++j){int index;require(bool(in>>index),"Missing insert");m.inserts.push_back(index);}p.mixers.push_back(std::move(m)); }
+  for(std::size_t i=0;i<ni;++i) { Instance x; require(bool(in>>std::quoted(x.id)>>std::quoted(x.module)>>x.mixer),"Malformed instance");if(version>=2)require(bool(in>>std::quoted(x.samplePath))&&x.samplePath.size()<4096,"Malformed resident path");p.instances.push_back(std::move(x)); }
+  for(std::size_t i=0;i<nm;++i) {
+    Mixer m; int mute; std::size_t count;
+    require(bool(in>>m.output>>m.gain>>m.pan>>mute>>count),"Malformed mixer");
+    require((mute==0||mute==1)&&count<=maxInstances,"Invalid mixer flags/count");
+    m.mute=mute;
+    for(std::size_t j=0;j<count;++j){int index;require(bool(in>>index),"Missing insert");m.inserts.push_back(index);}
+    if(version==3) {
+      int dry; std::size_t sends;
+      require(bool(in>>dry>>m.outputDelay>>m.inputDelay>>sends)&&(dry==0||dry==1)&&sends<=64,"Malformed mixer routes");
+      m.dry=dry!=0;
+      for(std::size_t j=0;j<sends;++j) {
+        Send send; int pre;
+        require(bool(in>>send.output>>send.gain>>pre>>send.delay)&&(pre==0||pre==1),"Malformed send");
+        send.pre=pre!=0;
+        m.sends.push_back(send);
+      }
+    }
+    p.mixers.push_back(std::move(m));
+  }
   for(std::size_t i=0;i<ne;++i){Event e;require(bool(in>>e.frame>>e.instance>>e.voice>>std::quoted(e.parameter)>>e.value),"Malformed event");p.events.push_back(std::move(e));}
   std::string extra;require(!(in>>extra),"Trailing plan data");return p;
 }
@@ -88,23 +140,41 @@ struct Graph::Impl {
 #ifdef FRACTAL_SAMPLE_SYNTH
   ResidentResources resources;
 #endif
-  std::vector<Node> nodes; std::vector<Mixer> mixers; std::vector<Buffer> buffers;
+  std::vector<Node> nodes; std::vector<Mixer> mixers; std::vector<Buffer> buffers, sources;
+  std::vector<Routing> routing;
   std::vector<Change> changes;
   std::size_t next=0; std::uint64_t frames=0,generated=0,consumed=0,bad=0;
   std::atomic<std::uint64_t> published{0},publishedBad{0};
   int available=0,offset=0,master=-1;
   Buffer output;
-  explicit Impl(const Plan& p):mixers(p.mixers),buffers(p.mixers.size()),frames(p.frames) {
+  explicit Impl(const Plan& p):mixers(p.mixers),buffers(p.mixers.size()),sources(p.mixers.size()),routing(p.mixers.size()),frames(p.frames) {
     require(p.frames>0&&p.frames<=48000ull*60*30&&p.instances.size()<=maxInstances&&p.mixers.size()>0&&p.mixers.size()<=maxMixers&&p.events.size()<=maxEvents,"Graph bounds exceeded");
     require(head.is_lock_free()&&tail.is_lock_free()&&published.is_lock_free()&&publishedBad.is_lock_free(),"Telemetry must be lock-free");
     std::vector<int> used(p.instances.size());
+    std::size_t remainingDelay=48000*8;
+    auto allocateDelay=[&](Alignment& buffer,std::uint32_t size) {
+      require(size<=remainingDelay,"Mixer compensation buffer bound exceeded");
+      remainingDelay-=size;
+      buffer.samples.resize(size);
+    };
     for(std::size_t i=0;i<mixers.size();++i) {
       const auto& m=mixers[i];
       require(std::isfinite(m.gain)&&m.gain>=0&&m.gain<=4&&std::isfinite(m.pan)&&m.pan>=-1&&m.pan<=1,"Invalid mixer values");
       if(m.output<0){require(master<0,"Multiple masters");master=int(i);}
       else require(m.output>int(i)&&m.output<int(mixers.size()),"Mixer order/cycle invalid");
+      require(m.sends.size()<=64,"Send count bound exceeded");
+      require(m.output>=0||m.sends.empty(),"Master cannot send");
+      auto& route=routing[i];
+      allocateDelay(route.input,m.inputDelay);
+      allocateDelay(route.output,m.outputDelay);
+      route.sends.resize(m.sends.size());
+      for(std::size_t j=0;j<m.sends.size();++j) {
+        const auto& send=m.sends[j];
+        require(send.output>int(i)&&send.output<int(mixers.size())&&std::isfinite(send.gain)&&send.gain>=0&&send.gain<=4,"Invalid send");
+        allocateDelay(route.sends[j],send.delay);
+      }
       require(m.inserts.size()<=maxInstances,"Insert bound exceeded");
-      for(auto index:m.inserts){require(index>=0&&index<int(p.instances.size())&&!used[index]++,"Invalid/shared insert history");require(p.instances[index].module=="studio.synth.proeq"&&p.instances[index].mixer==int(i),"Insert module/owner mismatch");}
+      for(auto index:m.inserts){require(index>=0&&index<int(p.instances.size())&&!used[index]++,"Invalid/shared insert history");require(effect(p.instances[index].module)&&p.instances[index].mixer==int(i),"Insert module/owner mismatch");}
     }
     require(master==int(mixers.size())-1,"Master must be terminal");
 #ifdef FRACTAL_SAMPLE_SYNTH
@@ -121,7 +191,7 @@ struct Graph::Impl {
         ||instance.module=="studio.synth.samplesynth"
 #endif
         ;
-      require(instrument||instance.module=="studio.synth.proeq","Unsupported module");
+      require(instrument||effect(instance.module),"Unsupported module");
 #ifdef FRACTAL_SAMPLE_SYNTH
       const bool sampler = instance.module=="studio.synth.samplesynth";
       if(sampler && !resources.contains(instance.samplePath)) resources.emplace(instance.samplePath,loadResident(instance.samplePath,sampleBudget));
@@ -136,6 +206,10 @@ struct Graph::Impl {
 #endif
 #ifdef FRACTAL_SAMPLE_SYNTH
         else if(sampler)voice->processor=std::make_unique<ResidentSampleDSP>();
+#endif
+#ifdef FRACTAL_MIX_EFFECTS
+        else if(instance.module=="studio.synth.delay")voice->processor=std::make_unique<FractalDelayDSP>();
+        else if(instance.module=="studio.synth.profilter")voice->processor=std::make_unique<FractalProFilterDSP>();
 #endif
         else voice->processor=std::make_unique<EqDSP>();
         voice->processor->init(48000);voice->processor->buildUserInterface(&voice->ui);
@@ -179,17 +253,34 @@ struct Graph::Impl {
     tail.store(cursor,std::memory_order_release);
     auto n=int(std::min<std::uint64_t>(quantum-generated%quantum,frames-generated));
     if(next<changes.size())n=int(std::min<std::uint64_t>(n,changes[next].frame-generated));
-    for(auto& b:buffers){b.left.fill(0);b.right.fill(0);}
+    for(std::size_t i=0;i<buffers.size();++i) {
+      buffers[i]={};
+      if(mixers[i].inputDelay)sources[i]={};
+    }
     for(auto& node:nodes)if(node.instrument)for(auto& ptr:node.voices) {
       auto& v=*ptr;if(!v.awake)continue;float* out[]{v.left.data(),v.right.data()};v.processor->compute(n,nullptr,out);
-      auto& b=buffers[node.mixer];for(int i=0;i<n;++i){b.left[i]+=v.left[i];b.right[i]+=v.right[i];}
+      auto& b=mixers[node.mixer].inputDelay?sources[node.mixer]:buffers[node.mixer];for(int i=0;i<n;++i){b.left[i]+=v.left[i];b.right[i]+=v.right[i];}
       // Silence sleeping remains deferred: held low-level voices must not be
       // truncated by a guessed threshold. Work stays bounded to16voices/source.
     }
-    for(std::size_t index=0;index<mixers.size();++index){const auto& m=mixers[index];auto& b=buffers[index];
+    for(std::size_t index=0;index<mixers.size();++index) {
+      const auto& m=mixers[index]; auto& b=buffers[index]; auto& route=routing[index];
+      if(m.inputDelay)route.input.add(b,sources[index],n);
       for(int effect:m.inserts){auto& v=*nodes[effect].voices[0];float* in[]{b.left.data(),b.right.data()};float* out[]{v.left.data(),v.right.data()};v.processor->compute(n,in,out);std::copy_n(v.left.begin(),n,b.left.begin());std::copy_n(v.right.begin(),n,b.right.begin());}
       const float gl=m.mute?0:m.gain*(m.pan>0?1-m.pan:1),gr=m.mute?0:m.gain*(m.pan<0?1+m.pan:1);
-      for(int i=0;i<n;++i){float l=b.left[i]*gl,r=b.right[i]*gr;if(!std::isfinite(l)||!std::isfinite(r)){l=r=0;++bad;}if(m.output>=0){buffers[m.output].left[i]+=l;buffers[m.output].right[i]+=r;}else{output.left[i]=l;output.right[i]=r;}}
+      for(int i=0;i<n;++i) {
+        if(!std::isfinite(b.left[i])||!std::isfinite(b.right[i])){b.left[i]=b.right[i]=0;++bad;}
+      }
+      if(!m.mute)for(std::size_t j=0;j<m.sends.size();++j) {
+        const auto& send=m.sends[j];
+        route.sends[j].add(buffers[send.output],b,n,send.gain*(send.pre?1.f:gl),send.gain*(send.pre?1.f:gr));
+      }
+      if(m.output>=0) {
+        if(m.dry)route.output.add(buffers[m.output],b,n,gl,gr);
+      } else for(int i=0;i<n;++i) {
+        output.left[i]=b.left[i]*gl; output.right[i]=b.right[i]*gr;
+        if(!std::isfinite(output.left[i])||!std::isfinite(output.right[i])){output.left[i]=output.right[i]=0;++bad;}
+      }
     }
     generated+=n;available=n;offset=0;
   }
@@ -224,6 +315,10 @@ void Graph::rewind() noexcept {
       control.scheduled=control.initial;control.held=false;
       *voice.ui.getParamZone(int(index))=control.initial;
     }
+  }
+  for(auto& route:s.routing) {
+    route.input.rewind(); route.output.rewind();
+    for(auto& send:route.sends)send.rewind();
   }
   s.next=0;s.generated=0;s.consumed=0;s.bad=0;s.available=0;s.offset=0;
   s.head.store(0,std::memory_order_relaxed);s.tail.store(0,std::memory_order_relaxed);

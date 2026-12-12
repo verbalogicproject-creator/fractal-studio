@@ -1,0 +1,117 @@
+import React, { useState } from "react";
+import { initialState, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
+import type { Command } from "../../packages/project/src/commands.ts";
+import type { Project } from "../../packages/project/src/model.ts";
+
+const names: Record<string, string> = {
+  "studio.synth.proeq": "Pro EQ",
+  "studio.synth.delay": "Delay",
+  "studio.synth.profilter": "Pro Filter",
+};
+export const moduleName = (id: string) => names[id] ?? id.split(".").at(-1);
+
+type Mixer = Project["mixers"][number];
+type Send = Mixer["sends"][number];
+const stripRole = { channel: "Channel", group: "Group", return: "Return", master: "Master" };
+
+export function MixerPanel({ project, definitions, busy, submit, edit }: {
+  project: Project; definitions: ModuleDefinition[]; busy: boolean;
+  submit: (commands: Command[], label: string) => void; edit: (id: string) => void;
+}) {
+  const [selected, select] = useState(project.mixers[1]?.id ?? "master");
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState<"group" | "return">("return");
+  const mixer = project.mixers.find(item => item.id === selected) ?? project.mixers[0];
+  const returns = project.mixers.filter(item => item.kind === "return" && item.id !== mixer.id);
+  const available = returns.filter(item => !mixer.sends.some(send => send.targetId === item.id));
+  const effects = definitions.filter(item => item.role === "effect" && Object.hasOwn(names, item.id));
+
+  function level(item: Mixer, values: Partial<Pick<Mixer, "gain" | "pan" | "mute" | "solo">>) {
+    const { gain, pan, mute, solo } = item;
+    submit([{ type: "mixer.level", args: { mixerId: item.id, gain, pan, mute, solo, ...values } }], "Adjust mixer");
+  }
+  function sends(next: Send[]) {
+    submit([{ type: "mixer.sends", args: { mixerId: mixer.id, sends: next } }], "Edit mixer sends");
+  }
+  function addBus() {
+    const id = `mix-${crypto.randomUUID()}`;
+    const master = project.mixers.find(item => item.kind === "master")!;
+    submit([{ type: "mixer.add", args: { id, name: name.trim() || stripRole[kind], kind, outputId: master.id,
+      gain: 1, pan: 0, mute: false, solo: false, inserts: [], sends: [] } }], `Add ${kind}`);
+    setName("");
+    select(id);
+  }
+  function addInsert(id: string) {
+    const definition = effects.find(item => item.id === id);
+    if (!definition) return;
+    submit([{ type: "insert.add", args: { mixerId: mixer.id, index: mixer.inserts.length,
+      instance: { id: `fx-${crypto.randomUUID()}`, kind: "builtin", moduleId: id,
+        version: definition.release, stateVersion: definition.stateVersion, state: initialState(definition), availability: "available" },
+    } }], `Add ${moduleName(id)}`);
+  }
+  function moveInsert(index: number, direction: number) {
+    const instanceIds = mixer.inserts.map(item => item.id), next = index + direction;
+    [instanceIds[index], instanceIds[next]] = [instanceIds[next], instanceIds[index]];
+    submit([{ type: "insert.reorder", args: { mixerId: mixer.id, instanceIds } }], "Reorder mixer inserts");
+  }
+
+  return <div className="routing-mixer">
+    <form className="timeline-tools" onSubmit={event => { event.preventDefault(); addBus(); }}>
+      <label>Bus name <input value={name} onChange={event => setName(event.target.value)} maxLength={64}/></label>
+      <label>Type <select value={kind} onChange={event => setKind(event.target.value as typeof kind)}><option value="return">Return</option><option value="group">Group</option></select></label>
+      <button disabled={busy}>Add bus</button>
+    </form>
+    <div className="routing-strips" aria-label="Mixer channels">
+      {project.mixers.map(item => <div key={item.id} className={`routing-strip routing-${item.kind}${mixer.id === item.id ? " active" : ""}`}>
+        <button aria-pressed={item.id === mixer.id} onClick={() => select(item.id)}>{item.name}</button>
+        <small>{stripRole[item.kind]}</small>
+        <label className="routing-pan">Pan <input type="number" aria-label={`${item.name} pan`} disabled={busy}
+          min={-1} max={1} step={.01} defaultValue={item.pan} key={`${item.id}:${item.pan}`}
+          onBlur={event => { const pan = event.currentTarget.valueAsNumber; if (Number.isFinite(pan) && pan >= -1 && pan <= 1 && pan !== item.pan) level(item, { pan }); }}/></label>
+        <input className="routing-fader" aria-label={`${item.name} gain`} type="range" min={0} max={4} step={.01}
+          defaultValue={item.gain} key={`${item.id}:${item.gain}`} disabled={busy}
+          onPointerUp={event => { const gain = Number(event.currentTarget.value); if (gain !== item.gain) level(item, { gain }); }}
+          onKeyUp={event => { const gain = Number(event.currentTarget.value); if (gain !== item.gain) level(item, { gain }); }}/>
+        <output>{item.gain === 0 ? "−∞" : (20 * Math.log10(item.gain)).toFixed(1)} dB</output>
+        <div className="routing-switches">
+          <button aria-label={`Mute ${item.name}`} disabled={busy} aria-pressed={item.mute} onClick={() => level(item, { mute: !item.mute })}>M</button>
+          {item.kind !== "master" && <button aria-label={`Solo ${item.name}`} disabled={busy} aria-pressed={item.solo} onClick={() => level(item, { solo: !item.solo })}>S</button>}
+        </div>
+      </div>)}
+    </div>
+    <section className="routing-detail" aria-label={`${mixer.name} routing`}>
+      <h2>{mixer.name}</h2>
+      <div className="routing-fields">
+        {mixer.kind !== "master" && <label>Output <select aria-label={`${mixer.name} output`} value={mixer.outputId} disabled={busy}
+          onChange={event => submit([{ type: "mixer.route", args: { mixerId: mixer.id, outputId: event.target.value } }], "Route mixer output")}>
+          {project.mixers.filter(item => item.id !== mixer.id && (item.kind === "master" || item.kind === "group" || item.id === mixer.outputId)).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select></label>}
+        <label>Add effect <select aria-label={`Add effect to ${mixer.name}`} value="" disabled={busy} onChange={event => addInsert(event.target.value)}>
+          <option value="" disabled>Choose effect</option>{effects.map(item => <option key={item.id} value={item.id}>{moduleName(item.id)}</option>)}
+        </select></label>
+        {mixer.kind !== "master" && available.length > 0 && <label>Add send <select aria-label={`Add send from ${mixer.name}`} disabled={busy} value=""
+          onChange={event => sends([...mixer.sends, { id: `send-${crypto.randomUUID()}`, targetId: event.target.value, gain: .25, position: "post" }])}>
+          <option value="" disabled>Choose return</option>{available.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select></label>}
+      </div>
+      {mixer.inserts.length > 0 && <ol className="routing-inserts" aria-label="Ordered inserts">{mixer.inserts.map((fx,index) => <li key={fx.id}>
+        <button aria-label={`Open ${moduleName(fx.moduleId)} on ${mixer.name}`} onClick={() => edit(fx.id)}>{moduleName(fx.moduleId)}</button>
+        <button aria-label={`Move ${moduleName(fx.moduleId)} earlier`} disabled={busy || !index} onClick={() => moveInsert(index,-1)}>↑</button>
+        <button aria-label={`Move ${moduleName(fx.moduleId)} later`} disabled={busy || index === mixer.inserts.length - 1} onClick={() => moveInsert(index,1)}>↓</button>
+      </li>)}</ol>}
+      {mixer.sends.map(send => {
+        const target = project.mixers.find(item => item.id === send.targetId)?.name ?? send.targetId;
+        const update = (values: Partial<Send>) => sends(mixer.sends.map(item => item.id === send.id ? { ...item, ...values } : item));
+        return <div className="routing-fields routing-send" key={send.id}><strong>{target}</strong>
+          <select aria-label={`${target} send tap`} value={send.position} disabled={busy} onChange={event => update({ position: event.target.value as Send["position"] })}>
+            <option value="pre">Pre-fader</option><option value="post">Post-fader</option>
+          </select>
+          <label>Gain <input type="number" aria-label={`${target} send gain`} min={0} max={4} step={.01} disabled={busy}
+            defaultValue={send.gain} key={`${send.id}:${send.gain}`}
+            onBlur={event => { const gain = event.currentTarget.valueAsNumber; if (Number.isFinite(gain) && gain >= 0 && gain <= 4 && gain !== send.gain) update({ gain }); }}/></label>
+          <button disabled={busy} onClick={() => sends(mixer.sends.filter(item => item.id !== send.id))}>Remove send</button>
+        </div>;
+      })}
+    </section>
+  </div>;
+}
