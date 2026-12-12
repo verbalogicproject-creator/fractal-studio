@@ -1,9 +1,11 @@
-# A18 first connected native preview
+# A18 Linux composition trial
 
-Portable pilot tools and project-driven native composition are implemented.
-Kick/PsyBass/ProEQ original faces, real notes/steps/unique/undo/save/archive and
-native playback/live committed parameters/WAV export are connected. See
-[preview guide](docs/composer-preview.md). This is the FIRST INTEGRATION, not the
-complete composition milestone. Samples, automation capture/Touch, full musical
-editing/routing/metadata and production qualification remain. Shared current-state
-owns tested evidence and next task. Owner performs every push.
+The eight-bar Linux/48 kHz trial is available on port 5202. Read the
+[composition trial and limits](docs/a18-composition-trial.md). Browser and
+instrumented native tests cover pattern variation, Kick/Psy Bass/Sample Synth
+with Pro EQ, Kick click WAV, one/two-axis Touch, loop/range export, collected
+project reopen and missing-sample recovery. Manual listening and owner
+acceptance are open. Previous previews retain their ports and data.
+
+Full module admission, production Wavetable and later catalogue, recording
+and Windows remain in the approved roadmap. Owner performs every push.
