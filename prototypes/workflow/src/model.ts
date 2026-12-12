@@ -5,12 +5,13 @@ export type Clip = { id: string; pattern: string; start: number; length: number 
 export type Point = { beat: number; x: number; y: number };
 export type Effect = { id: string; name: string };
 export type Take = { id: string; target: string; source: string; start: number; length: number; points: Point[] };
-export type Document = { revision: number; sources: Source[]; patterns: Pattern[]; clips: Clip[]; fx: Record<string, Effect[]>; takes: Take[] };
+export type Document = { revision: number; sources: Source[]; patterns: Pattern[]; clips: Clip[]; fx: Record<string, Effect[]>; takes: Take[]; gains: Record<string, number> };
 export type Reference = { repository: 'daw'; path: string; symbol: string };
 export type Control = { id: string; label: string; role: string; target: string; capability: string; description: string; references: Reference[] };
 export type Interaction = { sequence: number; at: string; control: Control; status: 'committed' | 'observed' | 'cancelled' | 'failed'; before?: unknown; after?: unknown; transaction?: string; revision: number; origin: 'human'; error?: string };
 // References name centrally admitted capabilities; they are never executable URLs.
 export const capabilities = Object.freeze({
+  'workspace.move': 'workspace', 'workspace.resize': 'workspace', 'workspace.minimize': 'workspace', 'workspace.maximize': 'workspace', 'workspace.close': 'workspace', 'workspace.open': 'workspace', 'workspace.layout': 'workspace', 'document.mixer.gain': 'write',
   'context.inspect': 'read', 'context.describe': 'read', 'document.edit': 'write',
   'document.undo': 'write', 'document.pattern.unique': 'write', 'document.clip.repeat': 'write',
   'document.clip.move': 'write', 'document.step.toggle': 'write', 'document.source.route': 'write',
@@ -21,7 +22,7 @@ export const controls = new Map<string, Control>();
 export function describe(id: string, label: string, target: string, capability: string, role = 'button'): Control {
   if (!Object.hasOwn(capabilities, capability)) throw new Error('Unregistered capability: transport URLs are not control bindings');
   const value = { id, label, target, capability, role, description: 'Workflow-lab binding. Proposed capability; no production API endpoint exists.', references: [
-    { repository: 'daw' as const, path: 'prototypes/workflow/src/main.tsx', symbol: role === 'slider' ? 'ParameterSlider' : role === 'button' ? 'Button' : 'App' },
+    { repository: 'daw' as const, path: role.startsWith('window-') ? 'prototypes/workflow/src/Desktop.tsx' : 'prototypes/workflow/src/main.tsx', symbol: role.startsWith('window-') ? 'DesktopWindow' : role === 'slider' ? 'ParameterSlider' : role === 'button' ? 'Button' : 'App' },
     { repository: 'daw' as const, path: 'prototypes/workflow/src/model.ts', symbol: capability === 'document.undo' ? 'Store.undo' : capability.startsWith('document.') ? 'Store.command' : 'Store.observe' },
     { repository: 'daw' as const, path: 'prototypes/workflow/test/model.test.ts', symbol: 'workflow contracts' },
     { repository: 'daw' as const, path: 'prototypes/workflow/README.md', symbol: 'Workflow lab' },
@@ -43,7 +44,7 @@ export function initialDocument(): Document {
   ], clips: [
     { id: 'clip-1', pattern: 'drums', start: 0, length: 4 }, { id: 'clip-2', pattern: 'drums', start: 4, length: 4 },
     { id: 'clip-3', pattern: 'bass', start: 0, length: 4 }, { id: 'clip-4', pattern: 'bass', start: 4, length: 4 },
-  ], fx: Object.fromEntries(Object.entries({ '1': ['EQ', 'Drive'], '2': ['EQ'], '3': ['EQ', 'Reverb'], '4': ['EQ', 'Flanger', 'Compressor'] }).map(([route, names]) => [route, names.map((name, i) => ({ id: `${route}-fx-${i + 1}`, name }))])), takes: [] };
+  ], fx: Object.fromEntries(Object.entries({ '1': ['EQ', 'Drive'], '2': ['EQ'], '3': ['EQ', 'Reverb'], '4': ['EQ', 'Flanger', 'Compressor'] }).map(([route, names]) => [route, names.map((name, i) => ({ id: `${route}-fx-${i + 1}`, name }))])), takes: [], gains: { master: 0, '1': 0, '2': 0, '3': 0, '4': 0 } };
 }
 export type Command =
   | { type: 'pattern.unique'; clip: string }
@@ -54,6 +55,7 @@ export type Command =
   | { type: 'source.duplicate'; source: string }
   | { type: 'fx.move'; route: string; index: number; delta: number }
   | { type: 'param.set'; source: string; value: number }
+  | { type: 'mixer.gain'; route: string; value: number }
   | { type: 'automation.take'; source: string; effect: string; start: number; points: Point[] }
   | { type: 'automation.move'; take: string; start: number }
   | { type: 'automation.duplicate'; take: string }
@@ -85,11 +87,14 @@ function edit(d: Document, c: Command) {
   } else if (c.type === 'source.duplicate') {
     const source = requireFound(d.sources.find(x => x.id === c.source), 'source');
     const copy = { ...source, id: nextId(`${source.id}-copy`, d.sources.map(x => x.id)), name: `${source.name} copy` };
-    copy.route = nextId('bus', Object.keys(d.fx)); d.fx[copy.route] = d.fx[source.route].map((fx, i) => ({ ...fx, id: `${copy.route}-fx-${i + 1}` })); d.sources.push(copy);
+    copy.route = nextId('bus', Object.keys(d.fx)); d.fx[copy.route] = d.fx[source.route].map((fx, i) => ({ ...fx, id: `${copy.route}-fx-${i + 1}` })); d.gains[copy.route] = d.gains[source.route]; d.sources.push(copy);
   } else if (c.type === 'fx.move') {
     const chain = requireFound(d.fx[c.route], 'chain'), to = c.index + c.delta;
     if (!chain[c.index] || to < 0 || to >= chain.length) throw new Error('Effect is already at the chain boundary');
     [chain[c.index], chain[to]] = [chain[to], chain[c.index]];
+  } else if (c.type === 'mixer.gain') {
+    if (!Object.hasOwn(d.gains, c.route) || !Number.isFinite(c.value) || c.value < -60 || c.value > 6) throw new Error('Invalid mixer level');
+    d.gains[c.route] = c.value;
   } else if (c.type === 'param.set') {
     if (!Number.isFinite(c.value) || c.value < 100 || c.value > 8000) throw new Error('Cutoff must be100–8000Hz');
     requireFound(d.sources.find(x => x.id === c.source), 'source').cutoff = c.value;

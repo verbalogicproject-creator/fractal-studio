@@ -67,3 +67,14 @@ test('automation clips bind exact FX instances; independent edits/placement neve
   s.command(ctl, { type: 'fx.move', route: '4', index: 1, delta: -1 });
   assert.equal(xyBinding(s.document, 'bass')?.effect, '4-fx-2');
 });
+
+test('mixer faders edit only their channel, undo, clone independently and reject invalid values', () => {
+  const s = new Store(), ctl = describe('mix.test', 'Channel gain', '4', 'document.mixer.gain', 'slider');
+  s.command(ctl, { type: 'mixer.gain', route: '4', value: -9 });
+  assert.equal(s.document.gains['4'], -9); assert.equal(s.document.gains.master, 0);
+  s.command(ctl, { type: 'source.duplicate', source: 'bass' });
+  const copy = s.document.sources.at(-1)!; assert.equal(s.document.gains[copy.route], -9);
+  s.command(ctl, { type: 'mixer.gain', route: copy.route, value: -3 });
+  assert.equal(s.document.gains['4'], -9); s.undo(ctl); assert.equal(s.document.gains[copy.route], -9);
+  assert.equal(s.command(ctl, { type: 'mixer.gain', route: '4', value: NaN }), false);
+});
