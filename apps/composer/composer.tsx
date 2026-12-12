@@ -16,7 +16,7 @@ import type { Project, Module, Note } from "../../packages/project/src/model.ts"
 import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
 
-type State = { kickCurves?: boolean; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: { recent: { sequence: number; controlId: string; status: string }[] } };
+type State = { kickCurves?: boolean; samples?: boolean; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: { recent: { sequence: number; controlId: string; status: string }[] } };
 type MenuAction = { label: string; run: () => void; disabled?: boolean };
 type Menu = { x: number; y: number; title: string; actions: MenuAction[]; anchor: HTMLElement };
 
@@ -75,6 +75,8 @@ function Composer({ initial }: { initial: State }) {
   const [clipId, setClip] = useState(initial.project.placements.find(c => c.kind === "pattern")?.id ?? ""), [sourceId, setSource] = useState(initial.project.sources[1]?.id ?? initial.project.sources[0]?.id ?? "");
   const [noteId, setNote] = useState(""), [editorId, setEditor] = useState("");
   const [menu, setMenu] = useState<Menu | null>(null);
+  const [sampleMode, setSampleMode] = useState("hit");
+  const sampleFile = useRef<HTMLInputElement>(null);
   const file = useRef<HTMLInputElement>(null), roll = useRef<HTMLDivElement>(null);
   stateRef.current = state;
   async function refresh() {
@@ -105,7 +107,7 @@ function Composer({ initial }: { initial: State }) {
   const selectClip = (id: string) => { setClip(id); setNote(""); };
   function toggleStep(sourceId: string, step: number) {
     if (!pattern) return; const existing = pattern.notes.find(n => n.sourceId === sourceId && n.start === step * 240);
-    invoke(() => send(existing ? [{ type: "note.remove", args: { noteId: existing.id } }] : [{ type: "note.add", args: { patternId: pattern.id, note: { id: uid("note"), sourceId, start: step * 240, duration: 220, pitch: sourceId === "kick" ? 36 : 31, velocity: .8 } } }], "Toggle step"));
+    invoke(() => send(existing ? [{ type: "note.remove", args: { noteId: existing.id } }] : [{ type: "note.add", args: { patternId: pattern.id, note: { id: uid("note"), sourceId, start: step * 240, duration: 220, pitch: sourceId === "kick" ? 36 : p.sources.find(s => s.id === sourceId)?.instrument.moduleId === "studio.synth.samplesynth" ? 60 : 31, velocity: .8 } } }], "Toggle step"));
   }
   function menuHandlers(title: string, actions: MenuAction[]) {
     return {
@@ -146,7 +148,21 @@ function Composer({ initial }: { initial: State }) {
         editAction("Repeat linked", () => [{ type: "placement.add", args: { ...c, id: uid("clip"), start: c.start + c.duration } }], c.start + c.duration * 2 > p.end),
         editAction("Remove clip", () => [{ type: "placement.remove", args: { placementId: c.id } }]),
       ])} className={clip?.id === c.id ? "selected" : ""} onClick={() => selectClip(c.id)}><strong>Bar {(c.start / 3840 + 1).toFixed(0)}</strong><span>{p.patterns.find(pattern => pattern.id === c.contentId)?.name}</span></button>)}</div><div className="composer-actions"><button disabled={busy || !clip} onClick={() => invoke(() => send([{ type: "pattern.make_unique", args: { placementId: clip.id, patternId: uid("pattern"), noteIds: pattern.notes.map(() => uid("note")) } }], "Make notes unique; keep sound and effects shared"))}>Make unique</button><button disabled={busy || !clip || clip.start + clip.duration * 2 > p.end} onClick={() => invoke(() => send([{ type: "placement.add", args: { ...clip, id: uid("clip"), start: clip.start + clip.duration } }], "Repeat linked pattern"))}>Repeat linked</button><label>Start bar<input aria-label="Selected clip start bar" type="number" min={1} max={8} value={clip ? clip.start / 3840 + 1 : 1} disabled={busy || !clip} onChange={e => { const start = (Number(e.target.value) - 1) * 3840; if (clip && start >= 0 && start + clip.duration <= p.end) invoke(() => send([{ type: "placement.edit", args: { placementId: clip.id, laneId: clip.laneId, start, duration: clip.duration, offset: clip.offset } }], "Move clip")); }}/></label></div></div></DesktopWindow>
-      <DesktopWindow id="rack" onInteraction={observe} subtitle="Edits play through the native engine"><div className="composer-panel"><h2>{pattern?.name}</h2>{p.sources.map(s => <div className="rack-row" key={s.id}><button className={`rack-source ${source?.id === s.id ? "active" : ""}`} {...menuHandlers(s.name, [
+      <DesktopWindow id="rack" onInteraction={observe} subtitle="Edits play through the native engine"><div className="composer-panel"><h2>{pattern?.name}</h2>
+        {state.samples && <div className="composer-actions"><button disabled={busy} onClick={() => sampleFile.current?.click()}>Add WAV instrument</button>
+          <label>Play mode <select value={sampleMode} onChange={event => setSampleMode(event.target.value)}><option value="hit">One-shot</option><option value="gate">Follow note</option></select></label>
+          <input ref={sampleFile} type="file" accept=".wav,audio/wav" hidden onChange={event => {
+            const wav = event.currentTarget.files?.[0]; event.currentTarget.value = "";
+            if (!wav) return;
+            invoke(async () => {
+              const query = new URLSearchParams({ name: wav.name.replace(/\.wav$/i, ""), revision: String(p.revision), mode: sampleMode });
+              const response = await fetch(`/api/sample?${query}`, { method: "POST", body: wav });
+              const result = await response.json();
+              if (!response.ok) throw new Error(result.message);
+              await refresh(); setSource(result.sourceId); setNote(""); setNotice("WAV instrument ready. Add notes with the rack or piano roll.");
+            });
+          }}/></div>}
+        {p.sources.map(s => <div className="rack-row" key={s.id}><button className={`rack-source ${source?.id === s.id ? "active" : ""}`} {...menuHandlers(s.name, [
         { label: "Open instrument", run: () => { setSource(s.id); setNote(""); setEditor(s.instrument.id); } },
         { label: "Open piano roll", run: () => openNotes(s.id) },
         { label: "Show mixer", run: () => desktop.open("mixer") },
@@ -174,9 +190,21 @@ function Composer({ initial }: { initial: State }) {
           if (!response.ok) throw new Error("Native Kick audition failed");
           return response.arrayBuffer();
         }}/>}
-      {state.kickCurves && editor.moduleId === "studio.synth.kick" ? <details><summary>Classic controls and output shaping</summary>{(editor.state as { kickCurves?: KickCurves }).kickCurves && <p>Pitch and Amp curves control tuning and envelope. Click, drive, clipping and level remain available below.</p>}{<ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice}/>}</details> : <ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice}/>}</div></div>}
+      {editor.moduleId === "studio.synth.samplesynth" ? <section className="composer-panel" aria-label="Resident Sample Synth">
+        <h2>Sample Synth</h2><p>{p.sources.find(s => s.instrument.id === editor.id)?.name} · C4 at original pitch by default</p>
+        <div className="composer-actions">{definition.parameters.filter(spec => spec.owner !== "host").map(spec => {
+          const value = (editor.state as { params: Record<string, number> }).params[spec.id];
+          const commit = (next: number) => { if (value !== next && Number.isFinite(next)) invoke(() => send([{ type: "instance.parameters", args: { instanceId: editor.id, values: [{ parameterId: spec.id, value: next }] } }], `Set ${spec.name}`)); };
+          return spec.id === "reverse" || spec.id === "one_shot" ? <label key={spec.id}>{spec.id === "reverse" ? "Reverse" : "One-shot"}<input type="checkbox" disabled={busy} checked={value === 1} onChange={event => commit(event.target.checked ? 1 : 0)}/></label> :
+            <label key={`${spec.id}:${value}`}>{spec.name} {spec.unit}<input type="number" disabled={busy} min={spec.min} max={spec.max} step="any" defaultValue={value} onBlur={event => {
+              const raw = event.currentTarget.valueAsNumber;
+              if (!Number.isFinite(raw) || raw === value) return;
+              commit(Math.max(spec.min, Math.min(spec.max, spec.min + Math.round((raw - spec.min) / spec.step) * spec.step)));
+            }}/></label>;
+        })}</div>
+      </section> : state.kickCurves && editor.moduleId === "studio.synth.kick" ? <details><summary>Classic controls and output shaping</summary>{(editor.state as { kickCurves?: KickCurves }).kickCurves && <p>Pitch and Amp curves control tuning and envelope. Click, drive, clipping and level remain available below.</p>}{<ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice}/>}</details> : <ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice}/>}</div></div>}
     {menu && <CompositionMenu menu={menu} close={(restoreFocus = true) => { setMenu(null); if (restoreFocus) menu.anchor.focus(); }} />}
-    <footer className="bottom-status"><span role="status">{state.warning || notice}</span><span>Native48k · first integration · samples/automation capture still pending</span></footer>
+    <footer className="bottom-status"><span role="status">{state.warning || notice}</span><span>Native 48 kHz · automation capture pending</span></footer>
   </div>;
 }
 function NoteFields({ note, disabled, commit, remove }: { note: Note; disabled: boolean; commit: (note: Note) => void; remove: () => void }) {

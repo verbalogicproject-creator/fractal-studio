@@ -7,14 +7,14 @@ import { eventsInWindow, type Timeline } from "./music/schedule.ts";
 
 export interface PreparedPlan {
   frames: number;
-  instances: { id: string; module: string; mixer: number }[];
+  instances: { id: string; module: string; mixer: number; samplePath?: string }[];
   mixers: { output: number; gain: number; pan: number; mute: boolean; inserts: number[] }[];
   events: { frame: number; instance: number; voice: number; parameter: string; value: number }[];
   revision: number;
 }
-const supported = new Set(["studio.synth.kick", "studio.synth.psybass", "studio.synth.proeq"]);
+const supported = new Set(["studio.synth.kick", "studio.synth.psybass", "studio.synth.proeq", "studio.synth.samplesynth"]);
 function require(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
-export function compileProject(value: Project, catalogue: Catalogue, tailSeconds = 1): PreparedPlan {
+export function compileProject(value: Project, catalogue: Catalogue, tailSeconds = 1, samplePaths: ReadonlyMap<string, string> = new Map()): PreparedPlan {
   const p = validateProject(value);
   require(Number.isFinite(tailSeconds) && tailSeconds >= 0 && tailSeconds <= 10, "Tail outside prototype bound");
   require(!p.connections.length && !p.mixers.some(m => m.sends.length || m.solo), "Cables/sends/solo delivery is not implemented yet");
@@ -43,11 +43,18 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
   const definitions = new Map<string, ModuleDefinition>();
   const events: PreparedPlan["events"] = [];
   const curveInstances = new Set<string>();
+  const residentPaths = new Map<string, string>();
   all.forEach(({ module: m }, instance) => {
     require(m.kind === "builtin" && supported.has(m.moduleId), `Unsupported module: ${m.moduleId}`);
     const result = catalogue.resolve(instancePin(m)); require(result.availability === "available", `Pinned module unavailable: ${m.id}`);
     definitions.set(m.id, result.definition);
     const base = validateBase(result.definition, (m.state as { params: unknown }).params);
+    if (m.moduleId === "studio.synth.samplesynth") {
+      const hash = (m.state as { sampleSha256?: string }).sampleSha256;
+      const path = hash && samplePaths.get(hash);
+      require(path, `Sample missing for ${m.id}`);
+      residentPaths.set(m.id, path);
+    }
     const curves = (m.state as { kickCurves?: unknown }).kickCurves;
     if (m.moduleId === "studio.synth.kick" && curves !== undefined) {
       curveInstances.add(m.id);
@@ -112,12 +119,13 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
   }
   events.sort((a, b) => a.frame - b.frame);
   require(events.length <= 200000 && events.every(e => e.frame < frames), "Prepared event bound exceeded");
-  return { frames, revision: p.revision, instances: all.map(({ module: m, mixer }) => ({ id: m.id, module: curveInstances.has(m.id) ? curveModuleId : m.moduleId, mixer: mixerIndices.get(mixer)! })), mixers: ordered.map(m => ({ output: m.outputId ? mixerIndices.get(m.outputId)! : -1, gain: m.gain, pan: m.pan, mute: m.mute, inserts: m.inserts.map(fx => instanceIndices.get(fx.id)!) })), events };
+  return { frames, revision: p.revision, instances: all.map(({ module: m, mixer }) => ({ id: m.id, module: curveInstances.has(m.id) ? curveModuleId : m.moduleId, mixer: mixerIndices.get(mixer)!, ...(residentPaths.has(m.id) ? { samplePath: residentPaths.get(m.id)! } : {}) })), mixers: ordered.map(m => ({ output: m.outputId ? mixerIndices.get(m.outputId)! : -1, gain: m.gain, pan: m.pan, mute: m.mute, inserts: m.inserts.map(fx => instanceIndices.get(fx.id)!) })), events };
 }
 export function encodePlan(plan: PreparedPlan): string {
   const quote = (value: string) => JSON.stringify(value);
-  return [`FRACTAL_PLAN 1 48000 ${plan.frames} ${plan.instances.length} ${plan.mixers.length} ${plan.events.length}`,
-    ...plan.instances.map(x => `${quote(x.id)} ${quote(x.module)} ${x.mixer}`),
+  const withSamples = plan.instances.some(instance => instance.samplePath !== undefined);
+  return [`FRACTAL_PLAN ${withSamples ? 2 : 1} 48000 ${plan.frames} ${plan.instances.length} ${plan.mixers.length} ${plan.events.length}`,
+    ...plan.instances.map(x => `${quote(x.id)} ${quote(x.module)} ${x.mixer}${withSamples ? ` ${quote(x.samplePath ?? "")}` : ""}`),
     ...plan.mixers.map(m => `${m.output} ${m.gain} ${m.pan} ${Number(m.mute)} ${m.inserts.length} ${m.inserts.join(" ")}`),
     ...plan.events.map(e => `${e.frame} ${e.instance} ${e.voice} ${quote(e.parameter)} ${e.value}`), ""].join("\n");
 }

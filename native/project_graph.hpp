@@ -6,7 +6,7 @@
 #include <vector>
 
 namespace fractal::project {
-struct Instance { std::string id, module; int mixer; };
+struct Instance { std::string id, module; int mixer; std::string samplePath{}; };
 // Mixers are topologically ordered: a non-master output points forward.
 struct Mixer { int output; float gain, pan; bool mute; std::vector<int> inserts; };
 struct Event { std::uint64_t frame; int instance, voice; std::string parameter; float value; };

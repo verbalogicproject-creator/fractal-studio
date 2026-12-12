@@ -37,3 +37,32 @@ This is the common preparation path for Sample Synth and Kick click layers.
 Linux regressions cover stereo PCM, signed 24-bit mono, truncated and nonfinite
 inputs, duplicate collection and changed bytes. Next connect the prepared buffers
 to the native Faust Soundfile lifetime and add instrument/playback checks.
+
+
+## Linux composition preview
+
+Preview `http://127.0.0.1:5198` has Kick, Psy Bass, a synthetic sampled hat, and
+a pitched synthetic lead. Press Play song or click the instrument name in the
+Channel rack. Choose One-shot or Follow note before loading a WAV, then add
+notes through the rack or piano roll. The rack uses C4, the default original
+pitch. The sample editor exposes root pitch, tuning, trim, reverse, attack,
+release and level. Listening WAVs are in `~/Downloads/Fractal-Sample-Synth-Trial/`.
+
+The isolated browser verified both imports, rack notes, reload, native null
+backend callbacks, and download of a native stereo 48 kHz WAV. The independent
+sample voice and project graph contracts pass. PulseAudio listening, Windows
+and sample-specific real-time profiling remain unverified.
+
+One WAV per instrument is supported here. The current archive saves sample
+references and expects the content-addressed media folder alongside the session
+data. Download project serializes the JSON archive only. Transferable media
+bundles, Studio's original editor, zones, layers, loops, filters and full envelope
+and sync behavior remain future work.
+
+To rebuild, prepare the pinned header in the sibling Sample Synth repository.
+Add `FRACTAL_SAMPLE_HEADER` and `FRACTAL_SAMPLE_FAUST_INCLUDE` to the existing
+Linux native build, with the normal `FRACTAL_INPUTS` for the legacy modules.
+Build the `fractal_project` and sample/graph contract targets under the normal
+bounded runner. Build composer assets with `tools/pilots.mjs composer`. Launch
+`tools/composer-server.mjs` with `--samples` and its usual binary, assets and
+data arguments. The `--kick-curves` flag also requires the Kick curve header.

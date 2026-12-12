@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { link, mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { maxResidentWavBytes, prepareResidentWav } from "./resident-wav.ts";
+import { maxResidentWavBytes, prepareResidentWav, type ResidentSample } from "./resident-wav.ts";
 
 function filename(sha256: string) {
   if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error("Invalid resident sample identity");
@@ -27,9 +27,10 @@ export async function loadResidentWav(directory: string, sha256: string) {
 }
 
 /** Collect WAV bytes without replacing an existing file, even on concurrent import. */
-export async function collectResidentWav(directory: string, bytes: Uint8Array) {
+export async function collectResidentWav(directory: string, bytes: Uint8Array, validate?: (sample: ResidentSample) => void) {
   if (bytes.byteLength > maxResidentWavBytes) throw new Error("Resident WAV byte limit exceeded");
   const content = Buffer.from(bytes), sample = prepareResidentWav(content);
+  validate?.(sample);
   const name = filename(sample.sha256), target = join(directory, name);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const stage = await mkdtemp(join(directory, ".resident-"));
@@ -43,4 +44,19 @@ export async function collectResidentWav(directory: string, bytes: Uint8Array) {
     }
     return { filename: name, sample };
   } finally { await rm(stage, { recursive: true, force: true }); }
+}
+
+// Private host interchange. Only prepared control-plane jobs write FRS1 files.
+export function encodeNativeResident(sample: ResidentSample): Buffer {
+  const bytes = Buffer.alloc(16 + sample.frames * sample.channels.length * 4);
+  bytes.write("FRS1");
+  bytes.writeUInt32LE(sample.rate, 4);
+  bytes.writeUInt32LE(sample.frames, 8);
+  bytes.writeUInt32LE(sample.channels.length, 12);
+  let offset = 16;
+  for (const channel of sample.channels) for (const value of channel) {
+    bytes.writeFloatLE(value, offset);
+    offset += 4;
+  }
+  return bytes;
 }

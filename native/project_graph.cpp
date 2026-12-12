@@ -2,6 +2,8 @@
 // follow the Phase1 host; no Studio runtime, UI, file access or allocation in process.
 #include "project_graph.hpp"
 #include <algorithm>
+#include <bit>
+#include <map>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -22,11 +24,37 @@
 #include "CurveKickDSP.h"
 #endif
 
+#ifdef FRACTAL_SAMPLE_SYNTH
+#undef FAUSTCLASS
+#include "resident-sample.hpp"
+#endif
+
 namespace fractal::project {
 namespace {
 constexpr int quantum=16, voices=16;
+#ifdef FRACTAL_SAMPLE_SYNTH
+using ResidentResources = std::map<std::string, std::shared_ptr<const sample::Asset>>;
+#endif
 constexpr std::size_t maxEvents=200000, maxInstances=64, maxMixers=32;
 void require(bool ok, const char* reason) { if(!ok) throw std::invalid_argument(reason); }
+#ifdef FRACTAL_SAMPLE_SYNTH
+std::shared_ptr<const sample::Asset> loadResident(const std::string& path, std::size_t& remaining) {
+  require(std::endian::native == std::endian::little, "Resident sample container requires little-endian host");
+  std::ifstream file(path, std::ios::binary);
+  std::uint32_t rate{}, frames{}, channels{};
+  std::array<char,4> magic{};
+  file.read(magic.data(), magic.size());
+  for(auto* field : {&rate, &frames, &channels}) file.read(reinterpret_cast<char*>(field), sizeof(*field));
+  require(bool(file) && magic == std::array<char,4>{'F','R','S','1'} && rate>=8000 && rate<=192000 && frames>=2 && frames<=rate*30 && (channels==1||channels==2), "Malformed resident sample");
+  const auto count=std::size_t(frames)*channels;
+  require(count<=remaining, "Resident sample graph memory bound exceeded");
+  std::vector<float> audio(count);
+  require(bool(file.read(reinterpret_cast<char*>(audio.data()), count*sizeof(float))) && file.peek()==std::char_traits<char>::eof(), "Truncated or oversized resident sample");
+  auto asset=std::make_shared<const sample::Asset>(int(rate),std::span(audio.data(),frames), channels==2?std::span<const float>(audio.data()+frames,frames):std::span<const float>{});
+  remaining-=count;
+  return asset;
+}
+#endif
 struct Voice {
   std::unique_ptr<dsp> processor;
   APIUI ui;
@@ -41,9 +69,9 @@ Plan readPlan(const std::string& path) {
   std::ifstream in(path); require(bool(in),"Cannot open prepared plan");
   std::string magic; int version, rate; std::size_t ni,nm,ne; Plan p;
   require(bool(in>>magic>>version>>rate>>p.frames>>ni>>nm>>ne),"Malformed plan header");
-  require(magic=="FRACTAL_PLAN"&&version==1&&rate==48000,"Unsupported native plan version/rate");
+  require(magic=="FRACTAL_PLAN"&&(version==1||version==2)&&rate==48000,"Unsupported native plan version/rate");
   require(p.frames>0&&p.frames<=48000ull*60*30&&ni<=maxInstances&&nm>0&&nm<=maxMixers&&ne<=maxEvents,"Plan bounds exceeded");
-  for(std::size_t i=0;i<ni;++i) { Instance x; require(bool(in>>std::quoted(x.id)>>std::quoted(x.module)>>x.mixer),"Malformed instance");p.instances.push_back(std::move(x)); }
+  for(std::size_t i=0;i<ni;++i) { Instance x; require(bool(in>>std::quoted(x.id)>>std::quoted(x.module)>>x.mixer),"Malformed instance");if(version==2)require(bool(in>>std::quoted(x.samplePath))&&x.samplePath.size()<4096,"Malformed resident path");p.instances.push_back(std::move(x)); }
   for(std::size_t i=0;i<nm;++i) { Mixer m;int mute;std::size_t count;require(bool(in>>m.output>>m.gain>>m.pan>>mute>>count),"Malformed mixer");require((mute==0||mute==1)&&count<=maxInstances,"Invalid mixer flags/count");m.mute=mute;for(std::size_t j=0;j<count;++j){int index;require(bool(in>>index),"Missing insert");m.inserts.push_back(index);}p.mixers.push_back(std::move(m)); }
   for(std::size_t i=0;i<ne;++i){Event e;require(bool(in>>e.frame>>e.instance>>e.voice>>std::quoted(e.parameter)>>e.value),"Malformed event");p.events.push_back(std::move(e));}
   std::string extra;require(!(in>>extra),"Trailing plan data");return p;
@@ -55,6 +83,9 @@ struct Graph::Impl {
   alignas(64) std::atomic<std::uint32_t> head{0};
   alignas(64) std::atomic<std::uint32_t> tail{0};
   std::vector<std::string> identities;
+#ifdef FRACTAL_SAMPLE_SYNTH
+  ResidentResources resources;
+#endif
   std::vector<Node> nodes; std::vector<Mixer> mixers; std::vector<Buffer> buffers;
   std::vector<Change> changes;
   std::size_t next=0; std::uint64_t frames=0,generated=0,consumed=0,bad=0;
@@ -74,6 +105,9 @@ struct Graph::Impl {
       for(auto index:m.inserts){require(index>=0&&index<int(p.instances.size())&&!used[index]++,"Invalid/shared insert history");require(p.instances[index].module=="studio.synth.proeq"&&p.instances[index].mixer==int(i),"Insert module/owner mismatch");}
     }
     require(master==int(mixers.size())-1,"Master must be terminal");
+#ifdef FRACTAL_SAMPLE_SYNTH
+    std::size_t sampleBudget=6*1024*1024; // At most 48 MiB of decoded doubles per graph.
+#endif
     for(const auto& instance:p.instances) {
       require(instance.id.size()>0&&instance.id.size()<=96&&std::find(identities.begin(),identities.end(),instance.id)==identities.end(),"Duplicate/invalid native instance identity");identities.push_back(instance.id);
       require(instance.mixer>=0&&instance.mixer<int(mixers.size()),"Missing instance mixer");
@@ -81,8 +115,15 @@ struct Graph::Impl {
 #ifdef FRACTAL_KICK_CURVES
         ||instance.module=="studio.synth.kick.curves"
 #endif
+#ifdef FRACTAL_SAMPLE_SYNTH
+        ||instance.module=="studio.synth.samplesynth"
+#endif
         ;
       require(instrument||instance.module=="studio.synth.proeq","Unsupported module");
+#ifdef FRACTAL_SAMPLE_SYNTH
+      const bool sampler = instance.module=="studio.synth.samplesynth";
+      if(sampler && !resources.contains(instance.samplePath)) resources.emplace(instance.samplePath,loadResident(instance.samplePath,sampleBudget));
+#endif
       Node node{instrument,instance.mixer,{}};
       for(int v=0;v<(instrument?voices:1);++v) {
         auto voice=std::make_unique<Voice>();
@@ -91,8 +132,14 @@ struct Graph::Impl {
 #ifdef FRACTAL_KICK_CURVES
         else if(instance.module=="studio.synth.kick.curves")voice->processor=std::make_unique<CurveKickDSP>();
 #endif
+#ifdef FRACTAL_SAMPLE_SYNTH
+        else if(sampler)voice->processor=std::make_unique<ResidentSampleDSP>();
+#endif
         else voice->processor=std::make_unique<EqDSP>();
         voice->processor->init(48000);voice->processor->buildUserInterface(&voice->ui);
+#ifdef FRACTAL_SAMPLE_SYNTH
+        if(sampler)sample::bind(*voice->processor,*resources.at(instance.samplePath));
+#endif
         require(voice->processor->getNumOutputs()==2&&voice->processor->getNumInputs()==(instrument?0:2),"DSP channel mismatch");
         voice->awake=!instrument; node.voices.push_back(std::move(voice));
       }

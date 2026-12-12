@@ -13,15 +13,17 @@ import { parseArgs } from "node:util";
 import { createStarter } from "../packages/engine/starter.ts";
 import { compileProject, encodePlan } from "../packages/engine/compile-project.ts";
 import { Context, commands, errorData } from "../packages/project/src/index.ts";
+import { collectResidentWav, encodeNativeResident, loadResidentWav } from "../packages/engine/resident-wav-store.ts";
+import { maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
 import { encode, decode, loadProject, saveProject } from "../packages/project/src/persistence.ts";
-import { createModuleAuthority } from "../../module-sdk/src/index.ts";
+import { createModuleAuthority, initialState } from "../../module-sdk/src/index.ts";
 
-const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false } } });
 if (!values.binary || !values.assets || !values.data) throw new Error("Supply --binary --assets --data; optional --port --backend");
 const port = Number(values.port); if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid port");
 const origin = `http://127.0.0.1:${port}`, data = resolve(values.data), assets = resolve(values.assets);
 await mkdir(data, { recursive: true });
-const definitions = await Promise.all(["kick", "psybass", "pro-eq"].map(async folder => JSON.parse(await readFile(new URL(`../../instruments-plugins/${folder}/definition.json`, import.meta.url), "utf8"))));
+const definitions = await Promise.all(["kick", "psybass", "pro-eq", ...(values.samples ? ["sample-synth"] : [])].map(async folder => JSON.parse(await readFile(new URL(`../../instruments-plugins/${folder}/definition.json`, import.meta.url), "utf8"))));
 let { app, catalogue } = await createStarter(definitions);
 let diskRevisions = new Map(), warning = "", preparedRevision = -1, native = null, nativeStatus = { playing: false, frame: 0, callbacks: 0 }, planFrames = 0;
 try {
@@ -79,12 +81,36 @@ class Native {
   }
 }
 async function getNative() { native ??= new Native(); await native.ready; return native; }
+const residentDirectory = resolve(data, "media");
+async function withPreparedProject(project, work) {
+  const folder = await mkdtemp(resolve(tmpdir(), "fractal-project-prepared-"));
+  try {
+    const paths = new Map();
+    let budget = 6 * 1024 * 1024;
+    for (const { instrument: instance } of project.sources) if (instance.moduleId === "studio.synth.samplesynth") {
+      const hash = instance.state.sampleSha256;
+      if (paths.has(hash)) continue;
+      const media = project.media.find(item => item.sha256 === hash && item.path === `media/${hash}.wav`);
+      if (!media || media.availability !== "available") throw new Error("Sample reference is missing from the project");
+      const sample = await loadResidentWav(residentDirectory, hash);
+      budget -= sample.frames * sample.channels.length;
+      if (budget < 0) throw new Error("Resident sample graph memory bound exceeded");
+      const path = resolve(folder, `${hash}.f32`);
+      await writeFile(path, encodeNativeResident(sample), { flag: "wx" });
+      paths.set(hash, path);
+    }
+    return await work(compileProject(project, catalogue, 1, paths), folder);
+  } finally { await rm(folder, { recursive: true, force: true }); }
+}
 async function prepare() {
-  const plan = compileProject(app.snapshot(), catalogue), path = resolve(data, "prepared.plan"), temporary = resolve(data, `prepared-${randomUUID()}.tmp`);
-  // Replace only this adapter's regenerable plan; repeated Play never grows an
-  // unbounded cache. Musical projects/media are saved separately.
-  await writeFile(temporary, encodePlan(plan), { flag: "wx" }); await rename(temporary, path);
-  nativeStatus = await (await getNative()).send(`prepare ${JSON.stringify(path)}`); preparedRevision = app.snapshot().revision; planFrames = plan.frames;
+  const project = app.snapshot();
+  await withPreparedProject(project, async (plan, folder) => {
+    const path = resolve(folder, "project.plan");
+    await writeFile(path, encodePlan(plan), { flag: "wx" });
+    nativeStatus = await (await getNative()).send(`prepare ${JSON.stringify(path)}`);
+    preparedRevision = project.revision;
+    planFrames = plan.frames;
+  });
 }
 const json = (response, code, value) => { response.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); response.end(JSON.stringify(value)); };
 async function body(request) { let result = ""; for await (const chunk of request) { result += chunk; if (Buffer.byteLength(result) > 4 * 1024 * 1024) throw new Error("Request exceeds4MiB"); } return JSON.parse(result); }
@@ -93,16 +119,47 @@ async function body(request) { let result = ""; for await (const chunk of reques
 let queue = Promise.resolve();
 async function handle(request, response) {
   if (request.headers.host !== `127.0.0.1:${port}` || request.method === "POST" && request.headers.origin !== origin) return json(response, 403, { message: "Same-origin loopback request required" });
-  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, kickCurves: values["kick-curves"], history: app.history(), context: context.read(), native: nativeStatus, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
+  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: nativeStatus, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
   if (request.method === "GET" && request.url === "/api/archive") { response.writeHead(200, { "Content-Type": "application/json", "Content-Disposition": 'attachment; filename="composition.fractal.json"' }); return response.end(encode(app)); }
   if (request.method === "POST") {
+    const url = new URL(request.url, origin);
+    if (url.pathname === "/api/sample" && values.samples) {
+      const name = (url.searchParams.get("name") || "Sample").trim().slice(0, 120);
+      const revision = Number(url.searchParams.get("revision"));
+      const project = app.snapshot();
+      if (!name || !Number.isSafeInteger(revision) || revision !== project.revision) throw new Error("Project changed before sample import");
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of request) {
+        size += chunk.length;
+        if (size > maxResidentWavBytes) throw new Error("WAV file exceeds the resident byte limit");
+        chunks.push(chunk);
+      }
+      const { filename, sample } = await collectResidentWav(residentDirectory, Buffer.concat(chunks), prepared => {
+        if (prepared.frames < 2 || prepared.frames * prepared.channels.length > 3 * 1024 * 1024) throw new Error("WAV exceeds the native sample bounds");
+      });
+      const mediaPath = `media/${filename}`, definition = definitions.find(d => d.id === "studio.synth.samplesynth");
+      const id = randomUUID(), sourceId = `sample-${id}`, mixerId = `mix-${id}`;
+      const state = { ...initialState(definition), sampleSha256: sample.sha256 };
+      state.params.one_shot = url.searchParams.get("mode") === "hit" ? 1 : 0;
+      const edits = [
+        { type: "mixer.add", args: { id: mixerId, name, kind: "channel", outputId: "master", gain: .6, pan: 0, mute: false, solo: false, inserts: [], sends: [] } },
+        { type: "source.add", args: { id: sourceId, name, mixerId, instrument: { id: `dsp-${id}`, kind: "builtin", moduleId: definition.id, version: definition.release, stateVersion: definition.stateVersion, state, availability: "available" } } },
+      ];
+      if (!project.media.some(item => item.path === mediaPath)) edits.unshift({ type: "media.add", args: { id: `media-${sample.sha256}`, path: mediaPath, sha256: sample.sha256, availability: "available", licence: "user-supplied", provenance: name } });
+      if (native && !native.dead) { nativeStatus = await native.send("pause"); preparedRevision = -1; }
+      const receipt = await app.execute({ projectId: project.id, expectedRevision: revision, key: `sample-${id}`, label: "Load WAV instrument", operation: "edit", commands: edits });
+      try { await persist(); } catch (error) { warning = `Sample kept in memory; save failed: ${error.message}`; }
+      return json(response, 200, { ...receipt, sourceId, warning });
+    }
     const input = await body(request);
     if (request.url === "/api/kick-audition" && values["kick-curves"]) {
       const project = app.snapshot();
       const source = project.sources.find(source => source.instrument.id === input.instanceId && source.instrument.moduleId === "studio.synth.kick");
       if (!source || typeof input.withBass !== "boolean") throw new Error("Kick instance unavailable");
       source.instrument.state.kickCurves = validateKickCurves(input.curves);
-      const plan = compileProject(project, catalogue), index = plan.instances.findIndex(instance => instance.id === input.instanceId);
+      return await withPreparedProject(project, async (plan) => {
+      const index = plan.instances.findIndex(instance => instance.id === input.instanceId);
       if (input.withBass) {
         plan.frames = Math.min(plan.frames, 4 * 48000);
         plan.events = plan.events.filter(event => event.frame < plan.frames);
@@ -122,6 +179,7 @@ async function handle(request, response) {
         response.writeHead(200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
         return response.end(audio);
       } finally { await rm(folder, { recursive: true, force: true }); }
+      });
     }
     if (request.url === "/api/command") {
       if (!values["kick-curves"] && input.commands?.some(command => command.type === "kick.curves")) throw new Error("Kick curve editing is unavailable in this build");
@@ -185,13 +243,15 @@ async function handle(request, response) {
       return json(response, 200, { opened: true, warning });
     }
     if (request.url === "/api/export") {
-      const plan = compileProject(app.snapshot(), catalogue), key = randomUUID(), path = resolve(data, `export-${key}.plan`), file = `export-${key}.wav`;
+      return await withPreparedProject(app.snapshot(), async (plan, folder) => {
+      const key = randomUUID(), path = resolve(folder, `export-${key}.plan`), file = `export-${key}.wav`;
       await writeFile(path, encodePlan(plan), { flag: "wx" });
       const child = spawn(resolve(values.binary), ["render", path, resolve(data, file)], { stdio: ["ignore", "pipe", "pipe"] });
       let message = ""; child.stderr.on("data", chunk => { if (message.length < 8192) message += chunk; }); child.stdout.resume();
       const timer = setTimeout(() => child.kill("SIGTERM"), 120000);
       try { await new Promise((yes, no) => { child.on("error", no); child.on("exit", code => code === 0 ? yes() : no(new Error(`Native export failed: ${message}`))); }); } finally { clearTimeout(timer); }
       return json(response, 200, { url: `/export/${file}` });
+      });
     }
     return json(response, 404, { message: "Action unavailable" });
   }
@@ -202,6 +262,6 @@ async function handle(request, response) {
   if (request.method === "GET" && Object.hasOwn(files, request.url)) { const [file, mime] = files[request.url]; response.writeHead(200, { "Content-Type": mime }); return response.end(await readFile(resolve(assets, file))); }
   json(response, 404, { message: "Not found" });
 }
-const server = createServer((request, response) => { queue = queue.then(() => handle(request, response)).catch(error => { if (!response.headersSent) json(response, 400, errorData(error)); else response.end(); }); });
+const server = createServer((request, response) => { queue = queue.then(() => handle(request, response)).catch(error => { if (!response.headersSent) json(response, 400, (error?.code ? errorData(error) : { message: error instanceof Error ? error.message : "Operation failed" })); else response.end(); }); });
 server.listen(port, "127.0.0.1", () => console.log(`Fractal native composition preview ${origin}; Play opens the selected native backend. Structural edits pause; parameter edits deliver live.`));
 process.on("SIGTERM", () => { native?.child.kill("SIGTERM"); server.close(); });
