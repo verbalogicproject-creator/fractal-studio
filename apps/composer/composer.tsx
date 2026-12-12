@@ -31,6 +31,7 @@ import "./composer.css";
 
 type WorkspaceContext = { selection: (Entity & { available: boolean })[]; focus: string; range: TimeRange };
 type State = { observation?: number; workspaceStamp?: number; workspaceActor?: string; agent?: { available: boolean; enabled: boolean }; kickCurves?: boolean; samples?: boolean; stretch?: boolean; presets?: Record<string, FactoryPreset[]>; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; looping?: boolean; loopUnderruns?: number; streamUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: WorkspaceContext & { recent: { sequence: number; controlId: string; status: string }[] } };
+const audioFileName = /\.(wav|aiff?|mp3)$/i;
 const rackInstruments = [{ id: "studio.synth.kick", name: "Kick" }, { id: "studio.synth.psybass", name: "Psy Bass" }, { id: "studio.synth.fm", name: "FM Synth Pro" }];
 
 type MenuAction = { label: string; run: () => void; disabled?: boolean };
@@ -390,7 +391,7 @@ function Composer({ initial }: { initial: State }) {
     setNotice(result.warning || (playlist ? "Audio placed in Playlist." : "Sample imported to Channel Rack."));
   }
   async function importAudio(file: File, start: number, mixerId: string, laneId?: string) {
-    const query = new URLSearchParams({ name: file.name.replace(/\.wav$/i, ""), start: String(start),
+    const query = new URLSearchParams({ name: file.name.replace(audioFileName, ""), format: file.name.match(audioFileName)?.[0] ?? "", start: String(start),
       mixerId, projectId: p.id, revision: String(p.revision) });
     if (laneId) query.set("laneId", laneId);
     const response = await fetch(`/api/audio-clip?${query}`, { method: "POST", body: file });
@@ -398,7 +399,7 @@ function Composer({ initial }: { initial: State }) {
     if (!response.ok) throw new Error(result.message);
     await refresh();
     setPlaylistId(result.placementId);
-    setNotice(result.warning || "Playlist WAV ready.");
+    setNotice(result.warning || "Playlist audio ready.");
   }
   async function submitPlaylist(edits: Command[], label: string, placementId?: string) {
     if (stateRef.current.project.id !== p.id) throw new Error("The project changed. Reopen the Playlist menu.");
@@ -772,17 +773,17 @@ function Composer({ initial }: { initial: State }) {
               .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select></label>
         </div>
-        {state.samples && <div className="composer-actions"><button disabled={busy} onClick={() => sampleFile.current?.click()}>Add WAV instrument</button>
+        {state.samples && <div className="composer-actions"><button disabled={busy} onClick={() => sampleFile.current?.click()}>Add audio instrument</button>
           <label>Play mode <select value={sampleMode} onChange={event => setSampleMode(event.target.value)}><option value="hit">One-shot</option><option value="gate">Follow note</option></select></label>
-          <input ref={sampleFile} type="file" accept=".wav,audio/wav" hidden onChange={event => {
+          <input ref={sampleFile} type="file" accept=".wav,.aif,.aiff,.mp3" hidden onChange={event => {
             const wav = event.currentTarget.files?.[0]; event.currentTarget.value = "";
             if (!wav) return;
             invoke(async () => {
-              const query = new URLSearchParams({ name: wav.name.replace(/\.wav$/i, ""), revision: String(p.revision), mode: sampleMode });
+              const query = new URLSearchParams({ name: wav.name.replace(audioFileName, ""), format: wav.name.match(audioFileName)?.[0] ?? "", revision: String(p.revision), mode: sampleMode });
               const response = await fetch(`/api/sample?${query}`, { method: "POST", body: wav });
               const result = await response.json();
               if (!response.ok) throw new Error(result.message);
-              await refresh(); setSource(result.sourceId); setNote(""); setNotice("WAV instrument ready. Add notes with the rack or piano roll.");
+              await refresh(); setSource(result.sourceId); setNote(""); setNotice("Sample instrument ready. Add notes with the rack or piano roll.");
             });
           }}/></div>}
         {p.sources.map(s => <div className="rack-row" key={s.id}><button className={`rack-source ${source?.id === s.id ? "active" : ""}`} {...menuHandlers(s.name, [

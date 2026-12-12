@@ -3,11 +3,22 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
+import { Readable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 import { maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
 
 const generated = "AI-Genrated-Clips";
-const formats = new Set([".wav", ".aif", ".aiff"]);
+const formats = new Map([[".wav", "wav"], [".aif", "aiff"], [".aiff", "aiff"], [".mp3", "mp3"]]);
+export function inputAudioFormat(extension) {
+  const format = formats.get(extension.toLowerCase());
+  if (!format) throw new Error("Choose a WAV, AIFF or MP3 audio file.");
+  return format;
+}
+export async function convertAudioUpload(bytes, extension) {
+  const format = inputAudioFormat(extension);
+  if (format === "wav") return bytes;
+  return decodePcm(Readable.from([bytes]), format, false);
+}
 const pageSize = 100;
 const idFor = (group, path) => createHash("sha256").update(group).update("\0").update(path).digest("hex");
 const within = (root, path) => {
@@ -122,9 +133,10 @@ export function createAssetLibrary(root, collected) {
       const stat = await file.stat();
       if (!stat.isFile() || !stat.size) throw new Error("Sample is unavailable.");
       let bytes;
-      if (preview) bytes = await decodePcm(file, true, signal);
+      const format = inputAudioFormat(extname(path));
+      if (preview) bytes = await decodePcm(file.createReadStream({ autoClose: false }), format, true, signal);
       else if (stat.size > maxResidentWavBytes) throw new Error("Sample exceeds the current 12 MiB import limit.");
-      else if (extname(path).toLowerCase() === ".wav") {
+      else if (format === "wav") {
         bytes = Buffer.alloc(stat.size + 1);
         let length = 0;
         while (length < bytes.length) {
@@ -134,19 +146,18 @@ export function createAssetLibrary(root, collected) {
         }
         if (length !== stat.size) throw new Error("Sample changed during import. Try again.");
         bytes = bytes.subarray(0, stat.size);
-      } else bytes = await decodePcm(file, false, signal);
-      return { bytes, name: item.name.replace(/\.(?:wav|aiff?)$/i, "").trim().slice(0, 120) || "Sample" };
+      } else bytes = await decodePcm(file.createReadStream({ autoClose: false }), format, false, signal);
+      return { bytes, name: item.name.replace(/\.(?:wav|aiff?|mp3)$/i, "").trim().slice(0, 120) || "Sample" };
     } finally { await file.close(); }
   }
   return { list, audio };
 }
 
-async function decodePcm(file, preview, signal) {
+async function decodePcm(source, format, preview, signal) {
   const limit = preview ? 15 * 48_000 * 4 : maxResidentWavBytes - 44;
-  const child = spawn("ffmpeg", ["-nostdin", "-v", "error", "-threads", "1", "-probesize", "1048576", "-i", "pipe:0",
+  const child = spawn("ffmpeg", ["-nostdin", "-v", "error", "-threads", "1", "-probesize", "1048576", "-protocol_whitelist", "pipe", "-f", format, "-i", "pipe:0",
     "-map", "0:a:0", "-vn", "-sn", "-dn", "-threads", "1", ...(preview ? ["-t", "15"] : []), "-ar", "48000", "-ac", "2", "-f", "s16le", "pipe:1"],
   { stdio: ["pipe", "pipe", "ignore"], signal, timeout: 20_000, killSignal: "SIGKILL" });
-  const source = file.createReadStream({ autoClose: false });
   try {
     return await new Promise((done, fail) => {
       const chunks = [];

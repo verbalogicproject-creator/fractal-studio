@@ -310,7 +310,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
             lane?.id, name, "Create and place pattern", [{ type: "pattern.add", args: { id, name, length, notes: [] } }]);
         },
       }) },
-      ...(importAudio ? [{ label: "Import WAV here", disabled: !canPlace, run: () => chooseImport(start, lane?.id) }] : []),
+      ...(importAudio ? [{ label: "Import audio here", disabled: !canPlace, run: () => chooseImport(start, lane?.id) }] : []),
     ]);
   }
   function gridMenu(lane?: Project["lanes"][number]) {
@@ -330,10 +330,10 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
   return <div className="arrangement">
     <div className="timeline-tools">
       {importAudio && <>
-        <button disabled={busy} onClick={() => chooseImport(range?.start ?? selected?.start ?? 0)}>Import WAV clip</button>
-        <label>Import to FX <select aria-label="Import WAV to FX" value={importTarget} disabled={busy}
+        <button disabled={busy} onClick={() => chooseImport(range?.start ?? selected?.start ?? 0)}>Import audio clip</button>
+        <label>Import to FX <select aria-label="Import audio to FX" value={importTarget} disabled={busy}
           onChange={event => setImportMixer(event.target.value)}>{fxOptions}</select></label>
-        <input ref={file} type="file" accept=".wav,audio/wav" hidden aria-label="Playlist WAV file" onChange={event => {
+        <input ref={file} type="file" accept=".wav,.aif,.aiff,.mp3" hidden aria-label="Playlist audio file" onChange={event => {
           const wav = event.currentTarget.files?.[0]; event.currentTarget.value = "";
           const apply = pendingImport.current;
           pendingImport.current = undefined;

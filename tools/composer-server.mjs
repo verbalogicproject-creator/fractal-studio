@@ -3,7 +3,7 @@
 import { createServer } from "node:http";
 import { constants } from "node:fs";
 import { readFile, writeFile, mkdir, rename, mkdtemp, rm, readdir, open, lstat } from "node:fs/promises";
-import { resolve, basename } from "node:path";
+import { resolve, basename, extname } from "node:path";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
@@ -16,7 +16,7 @@ import { createStarter } from "../packages/engine/starter.ts";
 import { defaultKickClick, prepareKickClicks } from "../packages/engine/kick-click.ts";
 import { automationGrid, frameAtTick, replaceTouch, splitAutomationPoint, tickAtFrame } from "../packages/engine/automation.ts";
 import { barAt, meterSegments } from "../packages/engine/musical-grid.ts";
-import { createAssetLibrary } from "./composer-assets.mjs";
+import { createAssetLibrary, convertAudioUpload, inputAudioFormat } from "./composer-assets.mjs";
 import { createComposerMcp } from "./composer-mcp-bridge.ts";
 import { MAX_FRAME_BYTES } from "../packages/project/src/mcp.ts";
 import { clipStretch } from "../packages/project/src/model.ts";
@@ -711,14 +711,16 @@ function composerTools() {
       tool("assets.import_rack", "Collect a library sample and add it as a one-shot rack instrument.", assetRack, input => importLibraryAsset(input, false)),
       tool("assets.place", "Collect a library sample and place it in the Playlist.", assetPlaylist, input => importLibraryAsset(input, true)),
     ] : []),
-    ...(values.samples ? [tool("media.import", "Import a WAV from the project media-inbox at a Playlist tick on a numbered FX strip. Supply a lane ID to use an existing track.",
+    ...(values.samples ? [tool("media.import", "Import WAV, AIFF or MP3 from the project media-inbox at a Playlist tick on a numbered FX strip. Supply a lane ID to use an existing track.",
       union(object({ ...mediaImport, laneId: id }), object(mediaImport)), async input => {
         const { file, fxChannel, start, projectId, expectedRevision, laneId } = input;
         const project = current(), numbers = mixerChannelNumbers(project.mixers);
         const mixerId = project.mixers.find(item => numbers.get(item.id) === fxChannel)?.id;
-        const wav = await readMcpInbox(file, ".wav", maxResidentWavBytes);
-        return importPlaylistWav(wav, {
-          projectId, revision: expectedRevision, start, mixerId, laneId, name: file.slice(0, -4).slice(0, 120),
+        const extension = extname(file);
+        inputAudioFormat(extension);
+        const bytes = await convertAudioUpload(await readMcpInbox(file, extension.toLowerCase(), maxResidentWavBytes), extension);
+        return importPlaylistWav(bytes, {
+          projectId, revision: expectedRevision, start, mixerId, laneId, name: basename(file, extension).trim().slice(0, 120) || "Audio clip",
         });
       })] : []),
   ];
@@ -767,7 +769,7 @@ async function handle(request, response) {
       return json(response, 200, await importLibraryAsset((playlist ? assetPlaylist : assetRack).parse(input), playlist));
     }
     if (url.pathname === "/api/audio-clip" && values.samples) {
-      const bytes = await readBody(request, maxResidentWavBytes);
+      const bytes = await convertAudioUpload(await readBody(request, maxResidentWavBytes), url.searchParams.get("format") ?? ".wav");
       const input = {
         projectId: url.searchParams.get("projectId") ?? app.snapshot().id, revision: Number(url.searchParams.get("revision")),
         start: Number(url.searchParams.get("start")), mixerId: url.searchParams.get("mixerId"), laneId: url.searchParams.get("laneId"),
@@ -797,7 +799,8 @@ async function handle(request, response) {
       const name = (url.searchParams.get("name") || "Sample").trim().slice(0, 120);
       const revision = Number(url.searchParams.get("revision"));
       const bytes = await readBody(request, maxResidentWavBytes);
-      return json(response, 200, await importRackSample(bytes, { name, revision, mode: url.searchParams.get("mode") }));
+      const audio = await convertAudioUpload(bytes, url.searchParams.get("format") ?? ".wav");
+      return json(response, 200, await importRackSample(audio, { name, revision, mode: url.searchParams.get("mode") }));
     }
     if (request.url === "/api/relink") {
       const project = app.snapshot();
