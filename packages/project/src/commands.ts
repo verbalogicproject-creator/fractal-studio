@@ -1,0 +1,151 @@
+import { array, bool, choice, fail, id, jsonData, num, object, str, tick, duration, type Schema, type Infer } from "./schema.ts";
+import { automationSchema, moduleSchema, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
+
+function find<T extends { id: string }>(items: T[], key: string): T {
+  return items.find(x => x.id === key) ?? fail("MISSING", `entity not found: ${key}`);
+}
+function add<T extends { id: string }>(items: T[], item: T) { if (items.some(x => x.id === item.id)) fail("CONFLICT", `ID exists: ${item.id}`); items.push(item); }
+export interface Definition<T> {
+  description: string;
+  schema: Schema<T>;
+  target: EntityKind;
+  targetField: string | null;
+  apply(project: Project, args: T): void;
+}
+function define<T>(description: string, schema: Schema<T>, target: EntityKind, targetField: string | null, apply: Definition<T>["apply"]): Definition<T> {
+  return { description, schema, target, targetField, apply };
+}
+const mixer = object({
+  id, name: str(), kind: choice("channel", "group", "return"), outputId: id,
+  gain: num(0, 4), pan: num(-1, 1), mute: bool, solo: bool,
+  inserts: array(moduleSchema, 64),
+  sends: array(object({ id, targetId: id, gain: num(0, 4), position: choice("pre", "post") }), 64),
+});
+export const commands = {
+  "project.rename": define("Rename project", object({ name: str() }), "project", null, (p, a) => { p.name = a.name; }),
+  "source.add": define("Add source with explicit mixer assignment", sourceSchema, "project", null, (p, a) => add(p.sources, a)),
+  "source.route": define("Route source to an existing mixer", object({ sourceId: id, mixerId: id }), "source", "sourceId", (p, a) => { find(p.sources, a.sourceId).mixerId = a.mixerId; }),
+  "source.duplicate_sound": define("Duplicate source and its channel/insert state, retaining shared returns; do not duplicate notes", object({
+    sourceId: id, newSourceId: id, newMixerId: id, instrumentId: id, insertIds: array(id, 64), sendIds: array(id, 64), connectionIds: array(id),
+  }), "source", "sourceId", (p, a) => {
+    const source = find(p.sources, a.sourceId), channel = find(p.mixers, source.mixerId);
+    if (channel.kind !== "channel") fail("UNAVAILABLE", "explicit sound duplication requires a channel mixer");
+    if (a.insertIds.length !== channel.inserts.length || a.sendIds.length !== channel.sends.length) fail("INVALID", "provide one ID per cloned insert/send");
+    const mapping = new Map([[source.instrument.id, a.instrumentId], ...channel.inserts.map((fx, i) => [fx.id, a.insertIds[i]] as [string, string])]);
+    // Copy incoming/internal cables needed by this sound. Do not create new
+    // outgoing modulation of unrelated instances. Shared returns stay shared.
+    const connections = p.connections.filter(c => mapping.has(c.target.instanceId));
+    if (connections.length !== a.connectionIds.length) fail("INVALID", "provide one ID per cloned parameter cable");
+    add(p.sources, { ...source, id: a.newSourceId, mixerId: a.newMixerId, instrument: { ...source.instrument, id: a.instrumentId } });
+    add(p.mixers, { ...channel, id: a.newMixerId, inserts: channel.inserts.map((fx, i) => ({ ...fx, id: a.insertIds[i] })), sends: channel.sends.map((s, i) => ({ ...s, id: a.sendIds[i] })) });
+    for (const [i, c] of connections.entries()) add(p.connections, { ...c, id: a.connectionIds[i], source: { ...c.source, instanceId: mapping.get(c.source.instanceId) ?? c.source.instanceId }, target: { ...c.target, instanceId: mapping.get(c.target.instanceId) ?? c.target.instanceId } });
+  }),
+  "mixer.add": define("Add explicit mixer channel/group/return", mixer, "project", null, (p, a) => add(p.mixers, a)),
+  "mixer.route": define("Change mixer output", object({ mixerId: id, outputId: id }), "mixer", "mixerId", (p, a) => { find(p.mixers, a.mixerId).outputId = a.outputId; }),
+  "mixer.level": define("Change gain/pan/mute/solo", object({ mixerId: id, gain: num(0, 4), pan: num(-1, 1), mute: bool, solo: bool }), "mixer", "mixerId", (p, a) => { const { mixerId, ...values } = a; Object.assign(find(p.mixers, mixerId), values); }),
+  "mixer.sends": define("Replace ordered sends with explicit pre/post placement", object({ mixerId: id, sends: array(object({ id, targetId: id, gain: num(0, 4), position: choice("pre", "post") }), 64) }), "mixer", "mixerId", (p, a) => { find(p.mixers, a.mixerId).sends = a.sends; }),
+  "insert.add": define("Add an independent insert instance", object({ mixerId: id, index: num(0, 64, true), instance: moduleSchema }), "mixer", "mixerId", (p, a) => {
+    const inserts = find(p.mixers, a.mixerId).inserts;
+    if (a.index > inserts.length) fail("INVALID", "insert index outside chain");
+    inserts.splice(a.index, 0, a.instance);
+  }),
+  "insert.reorder": define("Reorder existing insert identities without cloning histories", object({ mixerId: id, instanceIds: array(id, 64) }), "mixer", "mixerId", (p, a) => {
+    const m = find(p.mixers, a.mixerId);
+    if (a.instanceIds.length !== m.inserts.length || new Set(a.instanceIds).size !== m.inserts.length) fail("INVALID", "order must be an exact permutation");
+    m.inserts = a.instanceIds.map(key => find(m.inserts, key));
+  }),
+  "instance.state": define("Replace inert, versioned instance state", object({ instanceId: id, stateVersion: num(1, 100000, true), state: jsonData }), "instance", "instanceId", (p, a) => {
+    const instance = find([...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)], a.instanceId);
+    instance.state = a.state; instance.stateVersion = a.stateVersion;
+  }),
+  "pattern.add": define("Create note content; notes reference independent sources", patternSchema, "project", null, (p, a) => add(p.patterns, a)),
+  "note.add": define("Create note at any MIDI pitch with explicit timing/velocity", object({ patternId: id, note: noteSchema }), "pattern", "patternId", (p, a) => add(find(p.patterns, a.patternId).notes, a.note)),
+  "note.edit": define("Edit note pitch, timing and velocity without changing identity/source", object({ noteId: id, start: tick, duration, pitch: num(0, 127, true), velocity: num(0, 1) }), "note", "noteId", (p, a) => {
+    const { noteId, ...values } = a;
+    Object.assign(find(p.patterns.flatMap(x => x.notes), noteId), values);
+  }),
+  "note.remove": define("Remove only the identified note", object({ noteId: id }), "note", "noteId", (p, a) => {
+    const pattern = p.patterns.find(x => x.notes.some(n => n.id === a.noteId)) ?? fail("MISSING", "note not found");
+    pattern.notes = pattern.notes.filter(n => n.id !== a.noteId);
+  }),
+  "note.source": define("Explicitly reassign this note to another source", object({ noteId: id, sourceId: id }), "note", "noteId", (p, a) => { find(p.patterns.flatMap(x => x.notes), a.noteId).sourceId = a.sourceId; }),
+  "lane.add": define("Create arrangement lane independently of mixer routing", object({ id, name: str() }), "project", null, (p, a) => add(p.lanes, a)),
+  "placement.add": define("Place/repeat existing linked content", placementSchema, "project", null, (p, a) => add(p.placements, a)),
+  "placement.edit": define("Move/trim a placement with explicit source offset", object({ placementId: id, laneId: id, start: tick, duration, offset: tick }), "placement", "placementId", (p, a) => {
+    const { placementId, ...values } = a; Object.assign(find(p.placements, placementId), values);
+  }),
+  "placement.remove": define("Remove placement while retaining content", object({ placementId: id }), "placement", "placementId", (p, a) => { find(p.placements, a.placementId); p.placements = p.placements.filter(c => c.id !== a.placementId); }),
+  "pattern.make_unique": define("Fork this placement's notes; retain instrument/mixer/FX sharing", object({ placementId: id, patternId: id, noteIds: array(id) }), "placement", "placementId", (p, a) => {
+    const clip = find(p.placements, a.placementId);
+    if (clip.kind !== "pattern") fail("UNAVAILABLE", "placement is not note content");
+    const pattern = find(p.patterns, clip.contentId);
+    if (a.noteIds.length !== pattern.notes.length) fail("INVALID", "provide one stable ID per copied note");
+    add(p.patterns, { ...pattern, id: a.patternId, notes: pattern.notes.map((n, i) => ({ ...n, id: a.noteIds[i] })) });
+    clip.contentId = a.patternId;
+  }),
+  "automation.add": define("Create one/two-axis automation content; engine Read/Touch delivery is later", automationSchema, "project", null, (p, a) => add(p.automation, a)),
+  "automation.points": define("Edit paired automation points atomically", object({ automationId: id, points: array(object({ tick, values: array(num(0, 1), 2) })) }), "automation", "automationId", (p, a) => { find(p.automation, a.automationId).points = a.points; }),
+  "automation.make_unique": define("Fork automation content independently of notes", object({ placementId: id, automationId: id }), "placement", "placementId", (p, a) => {
+    const clip = find(p.placements, a.placementId);
+    if (clip.kind !== "automation") fail("UNAVAILABLE", "placement is not automation");
+    const content = find(p.automation, clip.contentId);
+    add(p.automation, { ...content, id: a.automationId }); clip.contentId = a.automationId;
+  }),
+  "timeline.set": define("Set tempo/meter maps, sections, loop and song end", object({
+    tempo: array(object({ tick, bpm: num(1, 1000) }), 1024),
+    meter: array(object({ tick, numerator: num(1, 32, true), denominator: num(1, 32, true) }), 1024),
+    sections: array(object({ id, name: str(), start: tick, duration })),
+    loop: object({ enabled: bool, start: tick, end: duration }), end: duration,
+  }), "project", null, (p, a) => { Object.assign(p, a); }),
+  "media.add": define("Register portable media identity without filesystem access", object({
+    id, path: str(undefined, 1024), sha256: str("^[a-f0-9]{64}$", 64), availability: choice("available", "missing"), licence: str(), provenance: str(undefined, 2048),
+  }), "project", null, (p, a) => add(p.media, a)),
+  "connection.add": define("Store a module-parameter cable; module admission/port eligibility is qualified in Phase3", object({ id, source: targetSchema, target: targetSchema, depth: num(-1, 1) }), "project", null, (p, a) => add(p.connections, a)),
+  "connection.remove": define("Remove a parameter cable by stable identity", object({ connectionId: id }), "connection", "connectionId", (p, a) => { find(p.connections, a.connectionId); p.connections = p.connections.filter(c => c.id !== a.connectionId); }),
+} as const;
+export type CommandName = keyof typeof commands;
+export type Command = { [K in CommandName]: { type: K; args: Infer<(typeof commands)[K]["schema"]> } }[CommandName];
+export function parseCommand(value: unknown): Command {
+  const outer = object({ type: str(), args: jsonData }).parse(value);
+  if (!Object.hasOwn(commands, outer.type)) fail("UNKNOWN_COMMAND", `unknown command: ${outer.type}`);
+  const definition = commands[outer.type as CommandName];
+  return { type: outer.type, args: definition.schema.parse(outer.args) } as Command;
+}
+export function applyCommand(project: Project, command: Command) {
+  const definition = commands[command.type] as Definition<unknown>;
+  definition.apply(project, command.args);
+}
+export function discoverCommands() {
+  return Object.entries(commands).map(([name, d]) => ({ name, description: d.description, inputSchema: d.schema.json, target: d.target, targetField: d.targetField, persistent: true }));
+}
+export const commandSchema: Schema<Command> = {
+  parse: parseCommand,
+  json: { oneOf: Object.entries(commands).map(([name, definition]) => ({ type: "object", properties: { type: { const: name }, args: definition.schema.json }, required: ["type", "args"], additionalProperties: false })) },
+};
+export const entitySchema = object({ kind: choice("project", "source", "pattern", "note", "lane", "placement", "mixer", "instance", "automation", "media", "section", "connection", "send"), id });
+export const queries = {
+  "project.read": { description: "Read authoritative project snapshot", schema: object({}) },
+  "capabilities": { description: "Discover shared command and query schemas", schema: object({}) },
+  "context.read": { description: "Read selection, focus, range and recent human gestures", schema: object({}) },
+  "target.actions": { description: "Discover actions for an exact target/revision", schema: object({ target: entitySchema, expectedRevision: num(0, Number.MAX_SAFE_INTEGER, true) }) },
+  "control.describe": { description: "Inspect registered semantic definition and current binding", schema: object({ controlId: id }) },
+  "job.read": { description: "Read shared operation job progress/status", schema: object({ jobId: id }) },
+} as const;
+export type Query = { [K in keyof typeof queries]: { type: K; args: Infer<(typeof queries)[K]["schema"]> } }[keyof typeof queries];
+export function parseQuery(value: unknown): Query {
+  const outer = object({ type: str(), args: jsonData }).parse(value);
+  if (!Object.hasOwn(queries, outer.type)) fail("UNKNOWN_QUERY", "query not registered");
+  return { type: outer.type, args: queries[outer.type as keyof typeof queries].schema.parse(outer.args) } as Query;
+}
+export function discoverQueries() { return Object.entries(queries).map(([name, definition]) => ({ name, description: definition.description, inputSchema: definition.schema.json })); }
+export const actions = {
+  "workspace.set": { description: "Set transient selection/focus/range without musical undo", schema: object({ expectedRevision: num(0, Number.MAX_SAFE_INTEGER, true), selected: array(entitySchema, 256), focus: str(), range: object({ start: tick, end: tick }) }) },
+  "job.cancel": { description: "Request cooperative cancellation of a shared operation job", schema: object({ jobId: id }) },
+} as const;
+export type Action = { [K in keyof typeof actions]: { type: K; args: Infer<(typeof actions)[K]["schema"]> } }[keyof typeof actions];
+export function parseAction(value: unknown): Action {
+  const outer = object({ type: str(), args: jsonData }).parse(value);
+  if (!Object.hasOwn(actions, outer.type)) fail("UNKNOWN_ACTION", "transient action not registered");
+  return { type: outer.type, args: actions[outer.type as keyof typeof actions].schema.parse(outer.args) } as Action;
+}
+export function discoverActions() { return Object.entries(actions).map(([name, definition]) => ({ name, description: definition.description, inputSchema: definition.schema.json, persistent: false })); }

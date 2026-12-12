@@ -66,7 +66,22 @@ export function entities(p: Project): Map<string, EntityKind> {
 export function portablePath(path: string): boolean {
   return path.length > 0 && path.split("/").every(part => part.length > 0 && part !== "." && part !== ".." && !/[\\\x00-\x1f<>:"|?*]/.test(part) && !/[. ]$/.test(part) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
 }
+function acyclic(graph: Map<string, string[]>, message: string) {
+  const indegree = new Map<string, number>();
+  for (const [from, targets] of graph) {
+    if (!indegree.has(from)) indegree.set(from, 0);
+    for (const target of targets) indegree.set(target, (indegree.get(target) ?? 0) + 1);
+  }
+  const queue = [...indegree].filter(([, degree]) => degree === 0).map(([key]) => key);
+  let count = 0;
+  for (let i = 0; i < queue.length; i++) {
+    count++;
+    for (const target of graph.get(queue[i]) ?? []) { const next = indegree.get(target)! - 1; indegree.set(target, next); if (!next) queue.push(target); }
+  }
+  if (count !== indegree.size) fail("CYCLE", message);
+}
 export function validateProject(value: unknown): Project {
+  if (value && typeof value === "object" && "version" in value && value.version !== FORMAT_VERSION) fail("VERSION", "unsupported project format version");
   const p = projectSchema.parse(value);
   const all = entities(p);
   const ref = (key: string, kind: EntityKind) => { if (all.get(key) !== kind) fail("MISSING", `${kind} not found: ${key}`); };
@@ -77,16 +92,7 @@ export function validateProject(value: unknown): Project {
     else ref(m.outputId, "mixer");
     for (const send of m.sends) { ref(send.targetId, "mixer"); if (mixes.get(send.targetId)?.kind !== "return") fail("INVALID", "sends require return target"); }
   }
-  const visited = new Set<string>(), visiting = new Set<string>();
-  function visit(key: string) {
-    if (visiting.has(key)) fail("CYCLE", "mixer routing cycle");
-    if (visited.has(key)) return;
-    visiting.add(key);
-    const m = mixes.get(key)!;
-    for (const next of [m.outputId, ...m.sends.map(s => s.targetId)].filter(Boolean)) visit(next);
-    visiting.delete(key); visited.add(key);
-  }
-  for (const m of p.mixers) visit(m.id);
+  acyclic(new Map(p.mixers.map(m => [m.id, [m.outputId, ...m.sends.map(s => s.targetId)].filter(Boolean)])), "mixer routing cycle");
   for (const s of p.sources) ref(s.mixerId, "mixer");
   for (const pattern of p.patterns) for (const note of pattern.notes) { ref(note.sourceId, "source"); if (note.start + note.duration > pattern.length) fail("INVALID", "note exceeds pattern"); }
   for (const clip of p.placements) {
@@ -105,11 +111,15 @@ export function validateProject(value: unknown): Project {
     for (const point of a.points) { if (point.tick <= last || point.tick > a.length || point.values.length !== a.targets.length) fail("INVALID", "invalid automation points"); last = point.tick; }
   }
   // Until the engine has a reviewed overlap policy, reject competing curves.
-  for (let i = 0; i < p.placements.length; i++) for (let j = i + 1; j < p.placements.length; j++) {
-    const a = p.placements[i], b = p.placements[j];
-    if (a.kind !== "automation" || b.kind !== "automation" || a.start >= b.start + b.duration || b.start >= a.start + a.duration) continue;
-    const targets = p.automation.find(x => x.id === a.contentId)!.targets;
-    if (p.automation.find(x => x.id === b.contentId)!.targets.some(t => targets.some(u => t.instanceId === u.instanceId && t.parameterId === u.parameterId))) fail("CONFLICT", "overlapping automation needs an explicit policy");
+  const automationById = new Map(p.automation.map(a => [a.id, a]));
+  const spans = new Map<string, { start: number; end: number }[]>();
+  for (const clip of p.placements.filter(c => c.kind === "automation")) for (const t of automationById.get(clip.contentId)!.targets) {
+    const key = `${t.instanceId}/${t.parameterId}`;
+    const list = spans.get(key) ?? []; list.push({ start: clip.start, end: clip.start + clip.duration }); spans.set(key, list);
+  }
+  for (const list of spans.values()) {
+    list.sort((a, b) => a.start - b.start);
+    for (let i = 1; i < list.length; i++) if (list[i].start < list[i - 1].end) fail("CONFLICT", "overlapping automation needs an explicit policy");
   }
   for (const map of [p.tempo, p.meter]) {
     if (!map.length || map[0].tick !== 0 || map.some((v, i) => i > 0 && v.tick <= map[i - 1].tick)) fail("INVALID", "time maps must start at zero and increase");
@@ -128,9 +138,7 @@ export function validateProject(value: unknown): Project {
     if (c.source.instanceId === c.target.instanceId) fail("CYCLE", "self-target connection");
     graph.set(c.source.instanceId, [...(graph.get(c.source.instanceId) ?? []), c.target.instanceId]);
   }
-  const done = new Set<string>(), active = new Set<string>();
-  function wire(key: string) { if (active.has(key)) fail("CYCLE", "parameter connection cycle"); if (done.has(key)) return; active.add(key); for (const next of graph.get(key) ?? []) wire(next); active.delete(key); done.add(key); }
-  for (const key of graph.keys()) wire(key);
+  acyclic(graph, "parameter connection cycle");
   return p;
 }
 export function createProject(projectId: string, name = "Untitled"): Project {

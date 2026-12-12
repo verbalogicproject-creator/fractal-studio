@@ -41,10 +41,12 @@ export function union<T extends readonly Schema<unknown>[]>(...schemas: T): Sche
 }
 export function data(value: unknown, depth = 0): Json {
   if (depth > 24) fail("LIMIT", "state exceeds nesting limit");
+  if (typeof value === "string" && value.length > 1024 * 1024) fail("LIMIT", "state string exceeds limit");
   if (value === null || typeof value === "boolean" || typeof value === "string") return value;
   if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (Array.isArray(value)) return value.map(v => data(v, depth + 1));
+  if (Array.isArray(value)) { if (value.length > 10000) fail("LIMIT", "state array exceeds limit"); return value.map(v => data(v, depth + 1)); }
   if (value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype) {
+    if (Object.keys(value).length > 4096) fail("LIMIT", "state object exceeds limit");
     return Object.fromEntries(Object.entries(value).map(([k, v]) => {
       if (["__proto__", "constructor", "prototype"].includes(k)) fail("INVALID", "reserved state key");
       return [k, data(v, depth + 1)];
