@@ -14,6 +14,7 @@ struct Mixer {
   bool dry=true; std::uint32_t outputDelay=0, inputDelay=0;
   std::vector<Send> sends{};
 };
+struct MeterReading { std::string instance, parameter; float value; };
 struct Event { std::uint64_t frame; int instance, voice; std::string parameter; float value; };
 struct Fade { std::uint64_t start=0, end=0; };
 struct AudioClip { std::string path; int mixer; std::uint64_t start, end, offset; Fade fadeIn{}, fadeOut{}; bool streaming=false; };
@@ -35,6 +36,7 @@ public:
   std::uint64_t position() const noexcept;
   std::uint64_t nonfinite() const noexcept;
   std::uint64_t streamUnderruns() const noexcept;
+  std::vector<MeterReading> meters() const;
   bool waitForMedia(std::uint32_t count) const;
 };
 }

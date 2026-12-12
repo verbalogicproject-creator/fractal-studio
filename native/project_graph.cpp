@@ -42,6 +42,11 @@
 #include "FractalSpace3dDSP.h"
 #endif
 
+#ifdef FRACTAL_PROMB
+#undef FAUSTCLASS
+#include "FractalProMbDSP.h"
+#endif
+
 #ifdef FRACTAL_FM_SYNTH
 #undef FAUSTCLASS
 #include "FractalFmDSP.h"
@@ -83,6 +88,9 @@ std::shared_ptr<const sample::Asset> loadResident(const std::string& path, std::
     pcm.channels==2?std::span<const float>(pcm.audio.data()+pcm.frames,pcm.frames):std::span<const float>{});
 }
 #endif
+bool readOnly(const APIUI::ItemType type) {
+  return type==APIUI::kHBargraph || type==APIUI::kVBargraph;
+}
 struct Control { float initial=0, scheduled=0; bool held=false; };
 struct Voice {
   std::unique_ptr<dsp> processor;
@@ -181,8 +189,18 @@ bool effect(const std::string& id) {
 #ifdef FRACTAL_SPACE3D
       ||id=="studio.synth.space3d"
 #endif
+#ifdef FRACTAL_PROMB
+      ||id=="studio.synth.promb"
+#endif
       ;
 }
+struct PublishedMeter {
+  std::string instance, parameter;
+  const float* zone;
+  std::atomic<float> value{0.f};
+  PublishedMeter(const std::string& instance, const char* parameter, const float* zone)
+    : instance(instance),parameter(parameter),zone(zone) {}
+};
 struct Change { std::uint64_t frame; float* zone; Control* control; float value; Voice* voice; bool wake; };
 }
 Plan readPlan(const std::string& path) {
@@ -245,6 +263,7 @@ struct Graph::Impl {
   std::vector<Node> nodes; std::vector<Mixer> mixers; std::vector<Buffer> buffers, sources;
   std::vector<Routing> routing;
   std::vector<Change> changes;
+  std::vector<std::unique_ptr<PublishedMeter>> meters;
   std::size_t next=0; std::uint64_t frames=0,generated=0,consumed=0,bad=0;
   std::atomic<std::uint64_t> published{0},publishedBad{0},streamMisses{0};
   int available=0,offset=0,master=-1;
@@ -358,6 +377,9 @@ struct Graph::Impl {
 #ifdef FRACTAL_SPACE3D
         else if(instance.module=="studio.synth.space3d")voice->processor=std::make_unique<FractalSpace3dDSP>();
 #endif
+#ifdef FRACTAL_PROMB
+        else if(instance.module=="studio.synth.promb")voice->processor=std::make_unique<FractalProMbDSP>();
+#endif
         else voice->processor=std::make_unique<EqDSP>();
         voice->processor->init(48000);voice->processor->buildUserInterface(&voice->ui);
 #ifdef FRACTAL_SAMPLE_SYNTH
@@ -366,6 +388,18 @@ struct Graph::Impl {
         require(voice->processor->getNumOutputs()==2&&voice->processor->getNumInputs()==(instrument?0:2),"DSP channel mismatch");
         voice->controls.reserve(voice->ui.getParamsCount());
         for(int index=0;index<voice->ui.getParamsCount();++index) { const float initial=*voice->ui.getParamZone(index);voice->controls.push_back({initial,initial,false}); }
+#ifdef FRACTAL_PROMB
+        if(instance.module=="studio.synth.promb") {
+          constexpr std::array names{"reduction","gr_low","gr_mid","gr_high","input_level","output_level"};
+          for(const auto* name:names) {
+            const int index=voice->ui.getParamIndex(name);
+            require(index>=0 && readOnly(voice->ui.getParamItemType(index)),"Invalid Pro Multiband meter");
+            auto meter=std::make_unique<PublishedMeter>(instance.id,name,voice->ui.getParamZone(index));
+            require(meter->value.is_lock_free(),"Meter telemetry must be lock-free");
+            meters.push_back(std::move(meter));
+          }
+        }
+#endif
         voice->awake=!instrument; node.voices.push_back(std::move(voice));
       }
       nodes.push_back(std::move(node));
@@ -384,7 +418,7 @@ struct Graph::Impl {
 #endif
       for(int v=0;v<int(node.voices.size());++v)if(e.voice<0||e.voice==v) {
         auto& voice=*node.voices[v];int index=voice.ui.getParamIndex(e.parameter.c_str());
-        require(index>=0&&e.value>=voice.ui.getParamMin(index)&&e.value<=voice.ui.getParamMax(index),"Unknown/out-of-range parameter");
+        require(index>=0&&!readOnly(voice.ui.getParamItemType(index))&&e.value>=voice.ui.getParamMin(index)&&e.value<=voice.ui.getParamMax(index),"Unknown/out-of-range parameter");
         changes.push_back({e.frame,voice.ui.getParamZone(index),&voice.controls[index],e.value,&voice,e.parameter=="gate"&&e.value>0});
       }
     }
@@ -468,7 +502,17 @@ Graph::~Graph()=default;
 void Graph::process(float* out,std::uint32_t count) noexcept {
   auto& s=*impl_;if(!out)return;
   for(std::uint32_t i=0;i<count;){if(!s.available)s.fill();auto n=std::min<std::uint32_t>(count-i,s.available);for(std::uint32_t j=0;j<n;++j){out[2*(i+j)]=s.output.left[s.offset+j];out[2*(i+j)+1]=s.output.right[s.offset+j];}s.offset+=int(n);s.available-=int(n);s.consumed+=n;i+=n;}
+  for(const auto& meter:s.meters) {
+    const float value=*meter->zone;
+    if(std::isfinite(value))meter->value.store(value,std::memory_order_relaxed);
+  }
   s.published.store(s.consumed,std::memory_order_release);s.publishedBad.store(s.bad,std::memory_order_release);
+}
+std::vector<MeterReading> Graph::meters() const {
+  std::vector<MeterReading> result;
+  result.reserve(impl_->meters.size());
+  for(const auto& meter:impl_->meters)result.push_back({meter->instance,meter->parameter,meter->value.load(std::memory_order_relaxed)});
+  return result;
 }
 bool Graph::enqueue(const std::string& instance,const std::vector<std::pair<std::string,float>>& parameters, Delivery delivery) {
   auto& s=*impl_;const auto found=std::find(s.identities.begin(),s.identities.end(),instance);
@@ -483,7 +527,7 @@ bool Graph::enqueue(const std::string& instance,const std::vector<std::pair<std:
       continue;
     }
 #endif
-    for(auto& v:node.voices){const int index=v->ui.getParamIndex(parameter.c_str());if(index<0||(delivery!=Delivery::release&&(!std::isfinite(value)||value<v->ui.getParamMin(index)||value>v->ui.getParamMax(index))))return false;pending.push_back({v->ui.getParamZone(index),&v->controls[index],value,delivery});}
+    for(auto& v:node.voices){const int index=v->ui.getParamIndex(parameter.c_str());if(index<0||readOnly(v->ui.getParamItemType(index))||(delivery!=Delivery::release&&(!std::isfinite(value)||value<v->ui.getParamMin(index)||value>v->ui.getParamMax(index))))return false;pending.push_back({v->ui.getParamZone(index),&v->controls[index],value,delivery});}
   }
   auto cursor=s.head.load(std::memory_order_relaxed);const auto tail=s.tail.load(std::memory_order_acquire);
   const auto free=(tail+Impl::capacity-cursor-1)%Impl::capacity;

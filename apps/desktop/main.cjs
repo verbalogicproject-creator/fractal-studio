@@ -15,7 +15,7 @@ const args = process.argv.slice(scriptIndex + 1).filter(arg => !/^--(?:inspect|r
 const { values: options } = parseArgs({ args, options: {
   binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" },
   "library-root": { type: "string" }, "stretch-worklet": { type: "string" },
-  backend: { type: "string", default: "pulseaudio" }, mcp: { type: "boolean" },
+  backend: { type: "string", default: "pulseaudio" }, promb: { type: "boolean" }, mcp: { type: "boolean" },
 } });
 const bundled = join(__dirname, "../../runtime");
 const packagedBinary = join(bundled, "fractal_project");
@@ -43,6 +43,7 @@ function startComposer() {
     if (options[name]) args.push(`--${name}`, resolve(options[name]));
   }
   if (options.mcp) args.push("--mcp");
+  if (options.promb) args.push("--promb");
   child = fork(join(__dirname, "../../tools/composer-server.mjs"), args, {
     execArgv: [], env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", FRACTAL_DESKTOP_TOKEN: token },
     stdio: ["ignore", "inherit", "inherit", "ipc"],

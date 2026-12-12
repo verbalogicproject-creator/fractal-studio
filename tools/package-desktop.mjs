@@ -39,12 +39,12 @@ try {
   await copy("daw/packages/engine", undefined, path => !path.endsWith(".test.ts"));
   await copy("daw/packages/project/src");
   await copy("module-sdk/src");
-  for (const module of ["kick", "psybass", "pro-eq", "sample-synth", "delay", "pro-filter", "space3d", "fm"]) {
+  for (const module of ["kick", "psybass", "pro-eq", "sample-synth", "delay", "pro-filter", "space3d", "fm", "promb"]) {
     const path = "instruments-plugins/" + module;
     for (const file of ["definition.json", "THIRD_PARTY.md"]) await copy(path + "/" + file);
   }
   await copy("instruments-plugins/kick/curve-state.ts");
-  await copy("instruments-plugins/fm/presets");
+  for (const module of ["fm", "promb"]) await copy("instruments-plugins/" + module + "/presets");
   await mkdir(join(app, "daw/runtime/composer"), { recursive: true });
   await cp(resolve(values.binary), join(app, "daw/runtime/fractal_project"));
   for (const file of ["index.html", "composer.js", "composer.css", "receipt.json"]) {

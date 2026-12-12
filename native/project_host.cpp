@@ -24,7 +24,7 @@ bool advance(fractal::project::Graph& graph, std::uint64_t frame, const std::sto
 class RangeLoop {
   const std::uint64_t start, end;
   std::array<std::unique_ptr<fractal::project::Graph>,2> graphs;
-  std::atomic<int> ready{1}, retired{-1};
+  std::atomic<int> ready{1}, retired{-1}, audible{0};
   int active=0;
   std::uint64_t priorBad=0, priorStreamMisses=0;
   std::atomic<std::uint64_t> frame, failures{0}, publishedBad{0}, publishedStreamMisses{0};
@@ -69,10 +69,12 @@ public:
       count-=used;
     }
     const auto& graph=*graphs[std::size_t(active)];
+    audible.store(active,std::memory_order_release);
     frame.store(graph.position(),std::memory_order_release);
     publishedBad.store(priorBad+graph.nonfinite(),std::memory_order_release);
     publishedStreamMisses.store(priorStreamMisses+graph.streamUnderruns(),std::memory_order_release);
   }
+  auto meters() const {return graphs[std::size_t(audible.load(std::memory_order_acquire))]->meters();}
   std::uint64_t position() const {return frame.load(std::memory_order_acquire);}
   std::uint64_t underruns() const {return failures.load(std::memory_order_acquire);}
   std::uint64_t nonfinite() const {return publishedBad.load(std::memory_order_acquire);}
@@ -161,7 +163,17 @@ int main(int argc,char** argv)try {
       else if(verb=="pause"||verb=="stop")stop();
       else if(verb=="quit"){stop();std::cout<<"{\"ok\":true}"<<std::endl;break;}
       else if(verb!="status")throw std::invalid_argument("Unknown transport action");
-      std::cout<<"{\"ok\":true,\"playing\":"<<(playing?"true":"false")<<",\"frame\":"<<(loop?loop->position():graph?graph->position():0)<<",\"callbacks\":"<<session.calls.load()<<",\"overBudget\":"<<session.overBudget.load()<<",\"maxCallbackNs\":"<<session.maxNs.load()<<",\"clippedSamples\":"<<session.clipped.load()<<",\"nonfinite\":"<<(loop?loop->nonfinite():graph?graph->nonfinite():0)<<",\"looping\":"<<(loop?"true":"false")<<",\"loopUnderruns\":"<<(loop?loop->underruns():0)<<",\"streamUnderruns\":"<<(loop?loop->streamUnderruns():graph?graph->streamUnderruns():0)<<",\"qualified\":false}"<<std::endl;
+      std::cout<<"{\"ok\":true,\"playing\":"<<(playing?"true":"false")<<",\"frame\":"<<(loop?loop->position():graph?graph->position():0)<<",\"callbacks\":"<<session.calls.load()<<",\"overBudget\":"<<session.overBudget.load()<<",\"maxCallbackNs\":"<<session.maxNs.load()<<",\"clippedSamples\":"<<session.clipped.load()<<",\"nonfinite\":"<<(loop?loop->nonfinite():graph?graph->nonfinite():0)<<",\"looping\":"<<(loop?"true":"false")<<",\"loopUnderruns\":"<<(loop?loop->underruns():0)<<",\"streamUnderruns\":"<<(loop?loop->streamUnderruns():graph?graph->streamUnderruns():0)<<",\"qualified\":false,\"meters\":[";
+      if(playing) {
+        const auto meters=loop?loop->meters():graph?graph->meters():std::vector<fractal::project::MeterReading>{};
+        bool first=true;
+        for(const auto& meter:meters) {
+          if(!first)std::cout<<',';
+          first=false;
+          std::cout<<'['<<std::quoted(meter.instance)<<','<<std::quoted(meter.parameter)<<','<<meter.value<<']';
+        }
+      }
+      std::cout<<"]}"<<std::endl;
     }catch(const std::exception& error){std::cerr<<error.what()<<'\n';std::cout<<"{\"ok\":false,\"message\":\"Native action refused; see host log\"}"<<std::endl;}
   }
   stop();ma_device_uninit(&device);ma_context_uninit(&context);return 0;

@@ -33,7 +33,7 @@ import { maxPlaylistWavSeconds, maxResidentWavBytes } from "../packages/engine/r
 import { encode, decode, loadProject, saveProject } from "../packages/project/src/persistence.ts";
 import { createModuleAuthority, initialState, toNormalized } from "../../module-sdk/src/index.ts";
 
-const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, "library-root": { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false }, "stretch-worklet": { type: "string" }, fm: { type: "boolean", default: false }, space3d: { type: "boolean", default: false }, mcp: { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, "library-root": { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false }, "stretch-worklet": { type: "string" }, fm: { type: "boolean", default: false }, promb: { type: "boolean", default: false }, space3d: { type: "boolean", default: false }, mcp: { type: "boolean", default: false } } });
 if (!values.binary || !values.assets || !values.data) throw new Error("Supply --binary --assets --data; optional --port --backend");
 const desktopToken = process.connected ? process.env.FRACTAL_DESKTOP_TOKEN : undefined;
 let port = Number(values.port);
@@ -42,12 +42,12 @@ let origin = `http://127.0.0.1:${port}`;
 const data = resolve(values.data), assets = resolve(values.assets);
 await mkdir(data, { recursive: true });
 const stretch = values["stretch-worklet"] ? prepareStretch(await readFile(resolve(values["stretch-worklet"]), "utf8")) : undefined;
-const definitions = await Promise.all(["kick", "psybass", "pro-eq", ...(values.samples ? ["sample-synth"] : []), ...(values["mix-effects"] ? ["delay", "pro-filter"] : []), ...(values.space3d ? ["space3d"] : []), ...(values.fm ? ["fm"] : [])].map(async folder => JSON.parse(await readFile(new URL(`../../instruments-plugins/${folder}/definition.json`, import.meta.url), "utf8"))));
+const definitions = await Promise.all(["kick", "psybass", "pro-eq", ...(values.samples ? ["sample-synth"] : []), ...(values["mix-effects"] ? ["delay", "pro-filter"] : []), ...(values.space3d ? ["space3d"] : []), ...(values.fm ? ["fm"] : []), ...(values.promb ? ["promb"] : [])].map(async folder => JSON.parse(await readFile(new URL(`../../instruments-plugins/${folder}/definition.json`, import.meta.url), "utf8"))));
 const presets = {};
-if (values.fm) {
-  const dir = new URL("../../instruments-plugins/fm/presets/", import.meta.url);
+for (const folder of ["fm", "promb"].filter(name => values[name])) {
+  const dir = new URL(`../../instruments-plugins/${folder}/presets/`, import.meta.url);
   const files = (await readdir(dir)).filter(name => name.endsWith(".json")).sort();
-  presets["studio.synth.fm"] = await Promise.all(files.map(async file => {
+  presets[`studio.synth.${folder}`] = await Promise.all(files.map(async file => {
     const raw = JSON.parse(await readFile(new URL(file, dir), "utf8"));
     return { id: raw.id, name: raw.name, params: raw.params ?? {}, tags: Array.isArray(raw.tags) ? raw.tags : [] };
   }));
@@ -804,6 +804,15 @@ function composerTools() {
   ];
 }
 
+function nativeView() {
+  const { meters, ...status } = nativeStatus;
+  const meterValues = Object.create(null);
+  for (const [instanceId, parameter, value] of status.playing ? meters ?? [] : []) {
+    (meterValues[instanceId] ??= Object.create(null))[parameter] = value;
+  }
+  return { ...status, meterValues, auditioningPattern, frame: Math.max(0, status.frame - outputLatency) };
+}
+
 async function handle(request, response) {
   if (request.headers.host !== `127.0.0.1:${port}`) return json(response, 403, { message: "Loopback request required" });
   if (request.method === "POST" && request.url === "/internal/mcp") {
@@ -813,7 +822,7 @@ async function handle(request, response) {
   }
   if (request.method === "POST" && request.headers.origin !== origin) return json(response, 403, { message: "Same-origin loopback request required" });
   if (request.method === "GET" && request.url === "/api/observe") return json(response, 200, { observation });
-  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, presets, observation, workspaceStamp, workspaceActor, agent: { available: Boolean(bridge), enabled: bridge?.enabled ?? false }, stretch: Boolean(stretch), kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: { ...nativeStatus, auditioningPattern, frame: Math.max(0, nativeStatus.frame - outputLatency) }, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
+  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, presets, observation, workspaceStamp, workspaceActor, agent: { available: Boolean(bridge), enabled: bridge?.enabled ?? false }, stretch: Boolean(stretch), kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: nativeView(), preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
   if (request.method === "GET" && request.url.startsWith("/api/waveform?")) {
     const hash = new URL(request.url, origin).searchParams.get("sha256");
     const project = app.snapshot();

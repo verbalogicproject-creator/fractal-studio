@@ -20,6 +20,7 @@ import { AssetsBrowser, assetDragType } from "./AssetsBrowser.tsx";
 import { MixerPanel, moduleName } from "./Mixer.tsx";
 import { Face as DelayFace } from "../../../instruments-plugins/delay/editor/index.tsx";
 import { Face as ProFilterFace } from "../../../instruments-plugins/pro-filter/editor/index.tsx";
+import { Face as ProMbFace } from "../../../instruments-plugins/promb/editor/index.tsx";
 import { Face as Space3dFace } from "../../../instruments-plugins/space3d/editor/index.tsx";
 import { Face as FmFace } from "../../../instruments-plugins/fm/editor/index.tsx";
 import { QuickEditDialog, type QuickEdit } from "./QuickEdit.tsx";
@@ -31,7 +32,7 @@ import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
 
 type WorkspaceContext = { selection: (Entity & { available: boolean })[]; focus: string; range: TimeRange };
-type State = { observation?: number; workspaceStamp?: number; workspaceActor?: string; agent?: { available: boolean; enabled: boolean }; kickCurves?: boolean; samples?: boolean; stretch?: boolean; presets?: Record<string, FactoryPreset[]>; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; auditioningPattern?: string; looping?: boolean; loopUnderruns?: number; streamUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: WorkspaceContext & { recent: { sequence: number; controlId: string; status: string }[] } };
+type State = { observation?: number; workspaceStamp?: number; workspaceActor?: string; agent?: { available: boolean; enabled: boolean }; kickCurves?: boolean; samples?: boolean; stretch?: boolean; presets?: Record<string, FactoryPreset[]>; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { meterValues?: Record<string, Record<string, number>>; playing: boolean; auditioningPattern?: string; looping?: boolean; loopUnderruns?: number; streamUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: WorkspaceContext & { recent: { sequence: number; controlId: string; status: string }[] } };
 const audioFileName = /\.(wav|aiff?|mp3)$/i;
 const rackInstruments = [{ id: "studio.synth.kick", name: "Kick" }, { id: "studio.synth.psybass", name: "Psy Bass" }, { id: "studio.synth.fm", name: "FM Synth Pro" }];
 
@@ -100,7 +101,7 @@ function ModuleEditor({ instance, definition, state, refresh, send, problem, ope
       return session.pending;
     }
     const host: EditorHost = {
-      read(id) { const p = state.current.project, m = [...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)].find(m => m.id === id); if (!m) throw new Error("Module instance unavailable"); return { revision: p.revision, base: (m.state as { params: Record<string, number> }).params, applied: {} }; },
+      read(id) { const p = state.current.project, m = [...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)].find(m => m.id === id); if (!m) throw new Error("Module instance unavailable"); return { revision: p.revision, base: (m.state as { params: Record<string, number> }).params, applied: state.current.native.meterValues?.[id] ?? {} }; },
       preview(id, values) {
         const { project, native } = state.current;
         if (!native.playing || native.looping || native.auditioningPattern) return;
@@ -210,7 +211,7 @@ function ModuleEditor({ instance, definition, state, refresh, send, problem, ope
   useEffect(() => adapter.refresh(), [state.current.project.revision]);
   const faces = {
     "studio.synth.kick": KickFace, "studio.synth.psybass": PsyBassFace, "studio.synth.proeq": ProEqFace,
-    "studio.synth.delay": DelayFace, "studio.synth.profilter": ProFilterFace, "studio.synth.space3d": Space3dFace,
+    "studio.synth.delay": DelayFace, "studio.synth.profilter": ProFilterFace, "studio.synth.space3d": Space3dFace, "studio.synth.promb": ProMbFace,
     "studio.synth.fm": FmFace,
   };
   const Face = faces[definition.id as keyof typeof faces];

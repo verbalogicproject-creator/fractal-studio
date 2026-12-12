@@ -1,3 +1,11 @@
+# Milestone 2 — Pro Multiband group insert
+
+[Pro Multiband](docs/promultiband-preview.md) is integrated with its original
+editor, factory presets, and six native meters. The browser checked a
+numbered mixer group, playback, a rejected meter write and bypass rendering.
+The desktop uses the same application service and can enable the module with
+the corresponding pinned native build.
+
 # Milestone 2 — Linux desktop preview
 
 The local Electron package now runs the existing Composer and native host.

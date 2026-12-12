@@ -19,7 +19,7 @@ export interface PreparedPlan {
 export function playlistWavKey(hash: string, percent: number): string {
   return percent === 100 ? hash : `${hash}@${percent}`;
 }
-const audioEffects = new Set(["studio.synth.proeq", "studio.synth.delay", "studio.synth.profilter", "studio.synth.space3d"]);
+const audioEffects = new Set(["studio.synth.proeq", "studio.synth.delay", "studio.synth.profilter", "studio.synth.space3d", "studio.synth.promb"]);
 const effectLatency = (module: string) => module === "studio.synth.profilter" ? 7 : 0;
 const supported = new Set(["studio.synth.kick", "studio.synth.psybass", "studio.synth.proeq", "studio.synth.samplesynth", "studio.synth.fm"]);
 function require(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }

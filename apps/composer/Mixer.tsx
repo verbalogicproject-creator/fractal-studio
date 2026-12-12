@@ -10,6 +10,7 @@ const names: Record<string, string> = {
   "studio.synth.delay": "Delay",
   "studio.synth.profilter": "Pro Filter",
   "studio.synth.space3d": "Space 3D",
+  "studio.synth.promb": "Pro Multiband",
   "studio.synth.fm": "FM Synth Pro",
 };
 export const moduleName = (id: string) => names[id] ?? id.split(".").at(-1);
