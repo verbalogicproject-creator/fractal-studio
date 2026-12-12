@@ -124,7 +124,9 @@ export function parseCommand(value: unknown): Command {
 }
 export function applyCommand(project: Project, command: Command) {
   const definition = commands[command.type] as Definition<unknown>;
-  definition.apply(project, command.args);
+  // Candidate mutations must never change the parsed envelope/journal. An add
+  // followed by an insert/edit in the same batch otherwise mutates earlier args.
+  definition.apply(project, structuredClone(command.args));
 }
 export function discoverCommands() {
   return Object.entries(commands).map(([name, d]) => ({ name, description: d.description, inputSchema: d.schema.json, target: d.target, targetField: d.targetField, persistent: true }));

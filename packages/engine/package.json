@@ -1,0 +1,1 @@
+{"name":"@fractal/engine-control","private":true,"type":"module","exports":{".":"./compile-project.ts"}}

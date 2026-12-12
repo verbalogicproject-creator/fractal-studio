@@ -1,0 +1,19 @@
+{
+  "scheduler": {
+    "repository": "creation-studio",
+    "revision": "a53341d14a050b02375b8046b78607c4884f0252",
+    "sourcePath": "packages/synth/src/core/schedule.ts",
+    "sha256": "958afd24dd7c52a25f6e03f42b60510cf6efcab19dcf35335c41fbdbd82deecb",
+    "licence": "Apache-2.0",
+    "adaptation": "none"
+  },
+  "grid": {
+    "repository": "creation-studio",
+    "revision": "a53341d14a050b02375b8046b78607c4884f0252",
+    "sourcePath": "apps/web/src/pages/Synth/grid.ts",
+    "sha256": "76dd8f30597e1051874b6a9bad511b0580d80e8cef4aaee4ecf3c7578bcdc932",
+    "licence": "LicenseRef-Creation-Studio-Original",
+    "privateReuseAuthorized": true,
+    "adaptation": "Inline existing960tick snapBeat to remove Studio dependency"
+  }
+}

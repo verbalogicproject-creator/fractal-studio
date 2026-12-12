@@ -108,3 +108,16 @@ test("competing automation is rejected without inventing an overlap winner", asy
   await assert.rejects(app.execute(envelope(app, "overlap", [{ type: "placement.add", args: { id: "overlap", laneId: "lane", kind: "automation", contentId: "curve", start: 480, duration: 960, offset: 0 } }])), { code: "CONFLICT" });
   assert.equal(app.snapshot().placements.filter(c => c.kind === "automation").length, 1);
 });
+
+test("later commands in a batch cannot mutate earlier args or corrupt journal replay", async () => {
+  const app = new Application(createProject("batchAlias"));
+  const commands: Command[] = [
+    { type: "mixer.add", args: { id: "mix", name: "Mix", kind: "channel", outputId: "master", gain: 1, pan: 0, mute: false, solo: false, inserts: [], sends: [] } },
+    { type: "insert.add", args: { mixerId: "mix", index: 0, instance: instrument("effect") } },
+  ];
+  await app.execute({ projectId: "batchAlias", expectedRevision: 0, key: "batch", label: "Batch", operation: "edit", commands });
+  const journal = app.journal();
+  assert.deepEqual((journal.envelopes[0].commands[0] as typeof commands[0]).args, commands[0].args);
+  const restored = await replay(journal.base, journal.envelopes);
+  assert.deepEqual(restored.snapshot(), app.snapshot());
+});

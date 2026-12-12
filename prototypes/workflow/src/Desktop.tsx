@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { createLayout, fitLayout, fitRect, focusWindow, restoreLayout, setWindowOpen, setWindowRect, toggleMaximize, type Layout, type Preset, type Rect, type Room, type WindowId } from './desktop';
-import { describe, type Control, type Interaction } from './model';
+import { createLayout, fitLayout, fitRect, focusWindow, restoreLayout, setWindowOpen, setWindowRect, toggleMaximize, type Layout, type Preset, type Rect, type Room, type WindowId } from './desktop.ts';
+import { describe, type Control, type Interaction } from './model.ts';
 
 export const EDITORS: { id: WindowId; name: string; icon: string; hint: string }[] = [
   { id: 'playlist', name: 'Playlist', icon: 'playlist', hint: 'Arrangement' },

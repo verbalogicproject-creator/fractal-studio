@@ -1,0 +1,28 @@
+#pragma once
+#include "graph.hpp"
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace fractal::project {
+struct Instance { std::string id, module; int mixer; };
+// Mixers are topologically ordered: a non-master output points forward.
+struct Mixer { int output; float gain, pan; bool mute; std::vector<int> inserts; };
+struct Event { std::uint64_t frame; int instance, voice; std::string parameter; float value; };
+struct Plan { std::uint64_t frames; std::vector<Instance> instances; std::vector<Mixer> mixers; std::vector<Event> events; };
+Plan readPlan(const std::string& path);
+class Graph {
+  struct Impl; std::unique_ptr<Impl> impl_;
+public:
+  explicit Graph(const Plan& plan);
+  ~Graph();
+  Graph(const Graph&) = delete;
+  Graph& operator=(const Graph&) = delete;
+  void process(float* stereo, std::uint32_t frames) noexcept FRACTAL_REALTIME;
+  // One producer; validates/resolves the whole batch off-thread, publishes once.
+  bool enqueue(const std::string& instance, const std::vector<std::pair<std::string,float>>& parameters);
+  std::uint64_t position() const noexcept;
+  std::uint64_t nonfinite() const noexcept;
+};
+}

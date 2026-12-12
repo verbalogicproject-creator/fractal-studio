@@ -1,0 +1,16 @@
+import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { createStarter } from "../packages/engine/starter.ts";
+import { compileProject, encodePlan } from "../packages/engine/compile-project.ts";
+import { encode } from "../packages/project/src/persistence.ts";
+const [binary, directory] = process.argv.slice(2);
+if (!binary || !directory) throw new Error("Supply native binary and a NEW output directory");
+await mkdir(directory);
+const definitions = await Promise.all(["kick", "psybass", "pro-eq"].map(async folder => JSON.parse(await readFile(new URL(`../../instruments-plugins/${folder}/definition.json`, import.meta.url), "utf8"))));
+const { app, catalogue } = await createStarter(definitions);
+await writeFile(resolve(directory, "project.fractal.json"), encode(app));
+await writeFile(resolve(directory, "project.plan"), encodePlan(compileProject(app.snapshot(), catalogue)));
+const result = spawnSync(resolve(binary), ["render", resolve(directory, "project.plan"), resolve(directory, "composition.wav")], { stdio: "inherit" });
+if (result.error) throw result.error;
+process.exitCode = result.status ?? 1;

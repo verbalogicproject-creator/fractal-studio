@@ -1,0 +1,51 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { Application, createProject } from "../project/src/index.ts";
+import { Catalogue, createModuleAuthority, initialState } from "../../../module-sdk/src/index.ts";
+import { compileProject, encodePlan } from "./compile-project.ts";
+
+async function fixture() {
+  const catalogue = new Catalogue();
+  const definitions = await Promise.all(["kick", "psybass", "pro-eq"].map(async folder => JSON.parse(await readFile(new URL(`../../../instruments-plugins/${folder}/definition.json`, import.meta.url), "utf8"))));
+  definitions.forEach(d => catalogue.register(d));
+  const app = new Application(createProject("nativeSong"), createModuleAuthority(catalogue));
+  const module = (id: string, index: number) => { const d = definitions[index]; return { id, kind: "builtin", moduleId: d.id, version: d.release, stateVersion: d.stateVersion, state: initialState(d), availability: "available" }; };
+  await app.execute({ projectId: "nativeSong", expectedRevision: 0, key: "setup", label: "Setup", operation: "edit", commands: [
+    { type: "source.add", args: { id: "bass", name: "Bass", mixerId: "master", instrument: module("bassDSP", 1) } },
+    { type: "insert.add", args: { mixerId: "master", index: 0, instance: module("eqDSP", 2) } },
+    { type: "pattern.add", args: { id: "phrase", name: "Phrase", length: 3840, notes: [{ id: "noteA", sourceId: "bass", start: 240, duration: 200, pitch: 31, velocity: .8 }] } },
+    { type: "lane.add", args: { id: "lane", name: "Lane" } },
+    { type: "placement.add", args: { id: "clipA", laneId: "lane", kind: "pattern", contentId: "phrase", start: 0, duration: 3840, offset: 0 } },
+    { type: "placement.add", args: { id: "clipB", laneId: "lane", kind: "pattern", contentId: "phrase", start: 3840, duration: 3840, offset: 0 } },
+  ] });
+  return { app, catalogue };
+}
+test("shared project compiles linked notes and exact parameter pins into bounded native events", async () => {
+  const { app, catalogue } = await fixture(), p = app.snapshot(), original = JSON.stringify(p);
+  const plan = compileProject(p, catalogue);
+  const ons = plan.events.filter(e => e.parameter === "gate" && e.value === 1);
+  assert.equal(ons.length, 2); assert.equal(ons[0].frame, Math.round(240 / 960 * 60 / 145 * 48000));
+  assert.equal(plan.instances.length, 2); assert.equal(plan.mixers[0].inserts.length, 1);
+  assert.equal(JSON.stringify(p), original); assert.match(encodePlan(plan), /^FRACTAL_PLAN 1 48000 /);
+  p.sources[0].instrument.state = { ...p.sources[0].instrument.state as object, descriptorHash: "0".repeat(64) };
+  assert.throws(() => compileProject(p, catalogue), /Pinned module unavailable/);
+});
+test("tempo segments affect timestamps, clipping uses placement offsets, unsupported work refuses explicitly", async () => {
+  const { app, catalogue } = await fixture(), p = app.snapshot();
+  p.tempo = [{ tick: 0, bpm: 120 }, { tick: 3840, bpm: 60 }];
+  const ons = compileProject(p, catalogue).events.filter(e => e.parameter === "gate" && e.value === 1);
+  assert.equal(ons[0].frame, 6000); assert.equal(ons[1].frame, 108000);
+  p.placements[0].offset = 300; p.placements[0].duration = 300;
+  const clipped = compileProject(p, catalogue).events.filter(e => e.parameter === "gate" && e.value === 1);
+  assert.equal(clipped[0].frame, 0);
+  p.mixers[0].solo = true; assert.throws(() => compileProject(p, catalogue), /not implemented/);
+});
+test("overlapping voices remain separate and exhaustion fails before publication", async () => {
+  const { app, catalogue } = await fixture(), p = app.snapshot();
+  p.patterns[0].notes = Array.from({ length: 16 }, (_, i) => ({ id: `voice${i}`, sourceId: "bass", start: 240, duration: 200, pitch: 31 + i, velocity: .5 }));
+  const plan = compileProject(p, catalogue), ons = plan.events.filter(e => e.frame === plan.events.find(e => e.parameter === "gate" && e.value === 1)!.frame && e.parameter === "gate" && e.value === 1);
+  assert.equal(new Set(ons.map(e => e.voice)).size, 16);
+  p.patterns[0].notes.push({ ...p.patterns[0].notes[0], id: "overflow" });
+  assert.throws(() => compileProject(p, catalogue), /simultaneous voices/);
+});
