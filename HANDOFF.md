@@ -1,3 +1,9 @@
+# Phase3 first contract increment
+
+SDK/application typed parameter validation and missing/version-safe replay are
+implemented;33Linux tests and strict types pass. See docs/phase3-contracts.md and
+shared context. No module native admission or listening result yet.
+
 # Phase2 Linux contracts implemented
 
 Owner instructed Phase2 implementation; coordinator worked solo. Source3653e06

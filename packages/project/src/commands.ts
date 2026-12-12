@@ -56,7 +56,18 @@ export const commands = {
   }),
   "instance.state": define("Replace inert, versioned instance state", object({ instanceId: id, stateVersion: num(1, 100000, true), state: jsonData }), "instance", "instanceId", (p, a) => {
     const instance = find([...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)], a.instanceId);
+    if (instance.state && typeof instance.state === "object" && !Array.isArray(instance.state) && instance.state.sdkVersion === 1) fail("INVALID", "pinned module state requires typed parameter edits or an explicit migration");
     instance.state = a.state; instance.stateVersion = a.stateVersion;
+  }),
+  "instance.parameters": define("Edit pinned module base parameters atomically; XY pairs share one envelope", object({ instanceId: id, values: array(object({ parameterId: id, value: num(-Number.MAX_VALUE, Number.MAX_VALUE) }), 128) }), "instance", "instanceId", (p, a) => {
+    const instance = find([...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)], a.instanceId);
+    const state = instance.state;
+    if (!state || typeof state !== "object" || Array.isArray(state) || state.sdkVersion !== 1 || !state.params || typeof state.params !== "object" || Array.isArray(state.params)) fail("UNAVAILABLE", "instance has no pinned parameter state");
+    if (!a.values.length || new Set(a.values.map(v => v.parameterId)).size !== a.values.length) fail("INVALID", "parameter edit requires distinct values");
+    for (const v of a.values) {
+      if (!Object.hasOwn(state.params, v.parameterId)) fail("INVALID", "unknown base parameter");
+      state.params[v.parameterId] = v.value;
+    }
   }),
   "pattern.add": define("Create note content; notes reference independent sources", patternSchema, "project", null, (p, a) => add(p.patterns, a)),
   "note.add": define("Create note at any MIDI pitch with explicit timing/velocity", object({ patternId: id, note: noteSchema }), "pattern", "patternId", (p, a) => add(find(p.patterns, a.patternId).notes, a.note)),

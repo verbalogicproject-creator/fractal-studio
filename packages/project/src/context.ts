@@ -60,6 +60,11 @@ export class Context {
     this.#controls.set(control.id, structuredClone(control));
     this.#notify();
   }
+  unregister(controlId: string): void {
+    this.#controls.delete(controlId); this.#bindings.delete(controlId);
+    if (this.#active?.controlId === controlId) this.#active = null;
+    this.#notify();
+  }
   bind(binding: Binding, expectedRevision: number) {
     this.#control(binding.controlId); this.#target(binding.target, expectedRevision);
     if (binding.parameterId !== undefined) { id.parse(binding.parameterId); if (binding.target.kind !== "instance") fail("INVALID", "parameter binding needs module instance"); }
@@ -80,7 +85,10 @@ export class Context {
     let base: Json = null;
     if (available && binding!.parameterId) {
       const module = [...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)].find(m => m.id === binding!.target.id);
-      if (module?.state && !Array.isArray(module.state) && typeof module.state === "object") base = module.state[binding!.parameterId] ?? null;
+      if (module?.state && !Array.isArray(module.state) && typeof module.state === "object") {
+        const values = module.state.sdkVersion === 1 ? module.state.params : module.state;
+        if (values && typeof values === "object" && !Array.isArray(values)) base = values[binding!.parameterId] ?? null;
+      }
     }
     return structuredClone({ definition, binding: binding ?? null, revision: p.revision, available, reason: available ? "" : "unbound or stale target", base,
       applied: { available: false, reason: "engine is not connected in Phase2" }, actions: available ? targetActions(this.#app, binding!.target, p.revision).filter(a => definition.actions.includes(a.name as CommandName)) : [] });

@@ -15,6 +15,7 @@ export interface Receipt {
   commandTypes: string[];
   affected: (Entity & { change: "added" | "changed" | "removed" })[];
 }
+export interface ModuleAuthority { validateEdit(before: Project, after: Project, commands: readonly Command[]): void }
 type History = { before: Project; after: Project; transactionId: string };
 function records(p: Project): Map<string, unknown> {
   const result = new Map<string, unknown>([[p.id, p]]);
@@ -41,7 +42,18 @@ export class Application {
   #base: Project;
   #historyDropped = 0;
   #observerFailures = 0;
-  constructor(value: unknown) { this.#project = validateProject(value); this.#base = structuredClone(this.#project); }
+  #moduleAuthority?: ModuleAuthority;
+  #restoring = false;
+  constructor(value: unknown, moduleAuthority?: ModuleAuthority) { this.#project = validateProject(value); this.#base = structuredClone(this.#project); this.#moduleAuthority = moduleAuthority; }
+  static async restore(base: unknown, envelopes: unknown[]): Promise<Application> {
+    if (envelopes.length > 4096) fail("LIMIT", "replay exceeds session limit");
+    const app = new Application(base); app.#restoring = true;
+    try { for (const e of envelopes) await app.execute(e); } finally { app.#restoring = false; }
+    return app;
+  }
+  // Attach host-owned definitions after deterministic archive verification.
+  // This never rewrites saved pins/base values or reinterprets old journal entries.
+  attachModuleAuthority(authority: ModuleAuthority): void { this.#moduleAuthority = authority; }
   snapshot(): Project { return structuredClone(this.#project); }
   transaction(transactionId: string): Receipt | undefined {
     const found = [...this.#keys.values()].find(x => x.receipt.transactionId === transactionId);
@@ -79,6 +91,22 @@ export class Application {
     }
     candidate.revision = p.revision + 1;
     candidate = validateProject(candidate);
+    if (e.operation === "edit" && !this.#restoring) {
+      const modules = (project: Project) => [...project.sources.map(s => s.instrument), ...project.mixers.flatMap(m => m.inserts)];
+      const pinned = (m: ReturnType<typeof modules>[number]) => m.state && typeof m.state === "object" && !Array.isArray(m.state) && m.state.sdkVersion === 1;
+      const oldModules = new Map(modules(p).map(m => [m.id, m]));
+      const changedPinned = modules(candidate).some(m => pinned(m) && canonical(oldModules.get(m.id) ?? null) !== canonical(m));
+      const pinnedTargets = new Set(modules(candidate).filter(pinned).map(m => m.id));
+      const changedPorts = canonical(p.automation) !== canonical(candidate.automation) && candidate.automation.some(a => a.targets.some(t => pinnedTargets.has(t.instanceId))) || canonical(p.connections) !== canonical(candidate.connections) && candidate.connections.some(c => pinnedTargets.has(c.source.instanceId) || pinnedTargets.has(c.target.instanceId));
+      if (this.#moduleAuthority) {
+        try { this.#moduleAuthority.validateEdit(p, candidate, e.commands); }
+        catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "MODULE_INVALID") fail("MODULE_INVALID", error.message);
+          throw error;
+        }
+      }
+      else if (e.commands.some(c => c.type === "instance.parameters") || changedPinned || changedPorts) fail("UNAVAILABLE", "module edits require an injected definition authority");
+    }
     const receipt: Receipt = { projectId: p.id, transactionId: `${p.id}/${e.key}`, fromRevision: p.revision, revision: candidate.revision, label: e.label, operation: e.operation, preview, commandTypes: e.commands.map(c => c.type), affected: affected(p, candidate) };
     if (preview) return receipt;
     // No await occurs between validation and publication. Notifications are
@@ -96,10 +124,7 @@ export class Application {
   }
 }
 export async function replay(base: unknown, envelopes: unknown[]): Promise<Application> {
-  if (envelopes.length > 4096) fail("LIMIT", "replay exceeds session limit");
-  const app = new Application(base);
-  for (const envelope of envelopes) await app.execute(envelope);
-  return app;
+  return Application.restore(base, envelopes);
 }
 export function errorData(error: unknown) {
   return error instanceof ContractError ? { code: error.code, message: error.message } : { code: "INTERNAL", message: "operation failed" };
