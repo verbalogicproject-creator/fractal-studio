@@ -1,6 +1,6 @@
 # Phase2 implementation slices
 
-Prepared from the approved baseline Phase2 and execution roadmap. This is the implementation map, not evidence that production contracts exist. Linux Phase1 software closeout is complete; Windows/physical recording follow-ups remain deferred. D2 owner decisions: ordinary copies/repeats share pattern content; Make unique forks notes while sharing sound/mixer; duplicate sound+effects is explicit; automation starts with explicit Record arm, Read and Touch. Broader workspace interaction acceptance is recorded separately in shared context.
+Implemented on Linux at `3653e06`; [evidence, replay and limits](phase2-report.md). This implementation map retains the approved baseline scope and later-phase boundaries. Linux Phase1 software closeout is complete; Windows/physical recording follow-ups remain deferred. D2 owner decisions: ordinary copies/repeats share pattern content; Make unique forks notes while sharing sound/mixer; duplicate sound+effects is explicit; automation starts with explicit Record arm, Read and Touch. Broader workspace interaction acceptance is recorded separately in shared context.
 
 ## Platform scope and Windows handoff
 
@@ -16,7 +16,7 @@ Owner requirement: a seven-octave piano roll with editable pitches throughout, r
 - Phase4: deliver pitched notes through the native engine with correct onset/duration/release and live/offline behavior; module-specific playable ranges remain explicit. This does not promise every instrument generates every pitch.
 - Phase5: build the actual seven-octave editable piano roll (84 semitone rows) with drawing, selecting, moving/transposing, resizing, deleting, velocity editing, snapping and vertical scroll/zoom. Every pitch row in that range supports editing. The seven-octave range need not fit onscreen at once; initial register and octave-label presentation are workspace decisions. Save/reopen and undo through the Phase2 commands, with engine/listening checks when connected.
 
-The current prototype's single editable C2 row remains a declared simulation limit. Expanding it is not a Phase2 implementation task or a prerequisite for reviewing the already-prototyped pattern/source/mixer relationships. This phase allocation is the coordinator's recommendation for owner review; the seven-octave/all-pitch requirement itself is recorded now.
+The current prototype's single editable C2 row remains a declared simulation limit. Expanding it is not a Phase2 implementation task or a prerequisite for reviewing the already-prototyped pattern/source/mixer relationships. The Phase2 all-pitch contract portion is implemented and tested. Actual pitched engine delivery and the seven-octave editor remain Phase4/5; no full GUI allocation/interaction approval is inferred from the contract checks.
 
 ## Context-aware menus and rack add-source action
 

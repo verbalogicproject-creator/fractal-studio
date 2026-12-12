@@ -1,9 +1,19 @@
-# Phase1 Linux software closeout
+# Phase2 Linux contracts implemented
 
-Coordinator works solo; no workers unless the owner re-enables them. Read shared current-state.md and plans/phase1-gates.md. Owner A11 defers physical input/duplex/alignment; A12 schedules remaining Windows checks for the next physical Windows boot without blocking Linux progress. Do not start the VM.
+Owner instructed Phase2 implementation; coordinator worked solo. Source3653e06
+implements `packages/project`: independent versioned model, typed commands/queries/
+transient actions, atomic revisioned edits/undo/retries, archive replay/persistence,
+jobs, semantic context/source lookup and early stdio MCP. Build and29Linux tests
+pass. See [report](docs/phase2-report.md) and shared current-state.md.
 
-Device loss/recovery and actual kernel MIDI-to-audio-callback clock mapping now have reproducible silent software fixtures; see docs/linux-software-closeout.md for commands, matrix, fixture parity policy and measured targets. Direct PulseAudio teardown stalled after endpoint removal; explicit stop-before-uninit passes actual owned sink removal/recreation, with failed receipts retained. No physical unplug or universal driver recovery claim. MIDI uses a disclosed512-frame scheduling lead and a callback frame epoch, not a DAC clock.
+No production audio/UI connection: prototype5186 remains simulated. Phase3 module
+admission is next; module licences/parameters/state/voice/editor contracts remain
+unqualified. Copy/variation/Read-Touch decisions stay confirmed; broad workspace
+interaction review continues with the actual Phase5 editor. Source creation still
+requires explicit mixer assignment, preserving the undecided chooser default.
 
-Existing selected CLAP/VST3 processing/state/editor evidence remains in docs/clap-editor-probe.md and docs/vst3-editor-probe.md, including rejected fixtures and precise limits. Pinned Faust2.89.2 remains required. Production engine, scanner/isolation/compensation and broad plugin compatibility are later phases. Docs/context maintained directly at meaningful checkpoints. No push; the owner pushes.
-
-Linux software closeout does not imply native Windows qualification or full D2 interaction approval. Preserve the Windows handoff and remaining design review before dependent implementation.
+A11 physical input/duplex/alignment and A12/A13 Windows qualification remain
+unverified follow-ups at the next physical Windows boot. Do not start the VM or
+workers. Shared windows-resume.md has exact Phase2 replay/runtime instructions;
+keep Phase1 native evidence/transfer separately pinned. Linux native closeout5b9c6a7
+and selected CLAP/VST3 editor limits are unchanged. No push; owner pushes.
