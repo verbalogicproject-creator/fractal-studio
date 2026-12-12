@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { Application, createProject, type Command } from "../project/src/index.ts";
 import { Catalogue, createModuleAuthority, initialState } from "../../../module-sdk/src/index.ts";
 import { compileProject, encodePlan } from "./compile-project.ts";
+import { patternAudition } from "./pattern-audition.ts";
 
 async function fixture() {
   const catalogue = new Catalogue();
@@ -207,4 +208,18 @@ test("host bypass retains automation, and removal keeps the other axis and is un
   await app.execute({ projectId: removed.id, expectedRevision: removed.revision, key: "undoRemove", label: "Undo removal", operation: "undo", commands: [] });
   assert.deepEqual(app.snapshot().mixers, bypassed.mixers);
   assert.deepEqual(app.snapshot().automation, active.automation);
+});
+
+test("pattern audition starts at zero with the selected tempo and leaves the original arrangement intact", async () => {
+  const { app, catalogue } = await fixture();
+  const song = app.snapshot();
+  song.tempo = [{ tick: 0, bpm: 120 }, { tick: 3840, bpm: 60 }];
+  const audition = patternAudition(song, "phrase", 3840);
+  assert.equal(audition.placements.length, 1);
+  assert.equal(song.placements.length, 2);
+  assert.deepEqual(audition.tempo, [{ tick: 0, bpm: 60 }]);
+  const plan = compileProject(audition, catalogue);
+  const ons = plan.events.filter(event => event.parameter === "gate" && event.value === 1);
+  assert.deepEqual(ons.map(event => event.frame), [12000]);
+  assert.throws(() => patternAudition(song, "unknown"), /unavailable/);
 });

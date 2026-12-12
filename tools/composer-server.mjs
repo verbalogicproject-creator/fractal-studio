@@ -22,6 +22,7 @@ import { createAssetLibrary, convertAudioUpload, withPlaylistAudio } from "./com
 import { createComposerMcp } from "./composer-mcp-bridge.ts";
 import { MAX_FRAME_BYTES } from "../packages/project/src/mcp.ts";
 import { clipStretch } from "../packages/project/src/model.ts";
+import { patternAudition } from "../packages/engine/pattern-audition.ts";
 import { prepareStretch } from "../packages/engine/playlist-stretch.ts";
 import { compileProject, encodePlan, playlistWavKey } from "../packages/engine/compile-project.ts";
 import { Context, ProjectService, commands, errorData, parseEnvelope, actions, entitySchema, array, discoverCommands, mixerChannelNumbers, MAX_FX_CHANNEL, isInsertBypassed, id, num, bool, str, object, choice, union, tick } from "../packages/project/src/index.ts";
@@ -52,7 +53,7 @@ if (values.fm) {
   }));
 }
 let { app, catalogue } = await createStarter(definitions);
-let nativeProjectId;
+let nativeProjectId, auditioningPattern;
 let diskRevisions = new Map(), warning = "", preparedRevision = -1, native = null, nativeStatus = { playing: false, frame: 0, callbacks: 0 }, planFrames = 0, outputLatency = 0;
 try {
   const marker = JSON.parse(await readFile(resolve(data, "current.json"), "utf8"));
@@ -190,8 +191,7 @@ async function withPreparedProject(project, work) {
     return await work(compileProject(prepared.project, catalogue, tail, paths, streamed), folder, prepared.maxClickFrames);
   } finally { await rm(folder, { recursive: true, force: true }); }
 }
-async function prepare(frame = 0, loopEnd = undefined) {
-  const project = app.snapshot();
+async function prepare(frame = 0, loopEnd = undefined, project = app.snapshot()) {
   await withPreparedProject(project, async (plan, folder) => {
     const path = resolve(folder, "project.plan");
     await writeFile(path, encodePlan(plan), { flag: "wx" });
@@ -270,7 +270,7 @@ async function touchGesture(input) {
       return receipt;
     } finally { if (activeTouch?.key === input.key) await releaseTouch(); }
   }
-  if (input.action !== "update" || !native || native.dead || preparedRevision !== p.revision || input.revision !== p.revision || input.projectId !== p.id) throw new Error("Play the current project to capture Touch automation");
+  if (input.action !== "update" || auditioningPattern || !native || native.dead || preparedRevision !== p.revision || input.revision !== p.revision || input.projectId !== p.id) throw new Error("Play the current project to capture Touch automation");
   if (activeTouch && activeTouch.key !== input.key) throw new Error("Another Touch gesture is active");
   const status = await native.send("status");
   const tick = tickAtFrame(p.tempo, Math.max(0, status.frame - outputLatency), p.end);
@@ -327,6 +327,7 @@ async function switchProject(candidate) {
   app = candidate;
   preparedRevision = -1;
   nativeProjectId = undefined;
+  auditioningPattern = undefined;
   try { await persist(); } catch (error) { warning = `Opened in memory: ${error.message}`; }
   register();
   if (missing.length) warning = `${missing.length} project sample(s) missing. Locate the original WAVs or open a collected copy.`;
@@ -397,7 +398,13 @@ async function executeCommand(input, preview = false, human = true) {
   return { ...receipt, warning };
 }
 async function transport(input) {
-  if (input.action === "play" || input.action === "seek" || input.action === "loop") {
+  if (input.action === "pattern") {
+    await releaseTouch();
+    const pattern = patternAudition(app.snapshot(), input.patternId, input.tick);
+    await prepare(0, undefined, pattern);
+    auditioningPattern = input.patternId;
+    nativeStatus = await native.send("play");
+  } else if (input.action === "play" || input.action === "seek" || input.action === "loop") {
     await releaseTouch();
     const project = app.snapshot();
     const savedLoop = input.action === "play" && input.tick === undefined && project.loop.enabled ? project.loop : undefined;
@@ -407,11 +414,13 @@ async function transport(input) {
     if (input.action === "loop" && (!Number.isSafeInteger(end) || end <= tick || end > project.end)) throw new Error("Loop is outside the song");
     const play = input.action !== "seek" || nativeStatus.playing;
     await prepare(frameAtTick(project.tempo, tick), end === undefined ? undefined : frameAtTick(project.tempo, end));
+    auditioningPattern = undefined;
     if (play) nativeStatus = await native.send("play");
   }
   else if (["pause", "stop", "status"].includes(input.action)) {
     if (input.action !== "status") await releaseTouch();
     if (native) nativeStatus = await native.send(input.action);
+    if (input.action === "stop") auditioningPattern = undefined;
   }
   else throw new Error("Unknown transport action");
   if (nativeStatus.playing && (nativeStatus.frame >= planFrames || nativeStatus.loopUnderruns > 0 || nativeStatus.streamUnderruns > 0)) {
@@ -420,7 +429,8 @@ async function transport(input) {
   }
   observation++;
   const frame = Math.max(0, nativeStatus.frame - outputLatency);
-  return { ...nativeStatus, frame, tick: tickAtFrame(app.snapshot().tempo, frame, app.snapshot().end) };
+  return { ...nativeStatus, frame, ...(auditioningPattern
+    ? { auditioningPattern } : { tick: tickAtFrame(app.snapshot().tempo, frame, app.snapshot().end) }) };
 }
 async function exportWav(input) {
   const project = app.snapshot();
@@ -587,6 +597,7 @@ async function withMcpInbox(file, extension, consume) {
 async function setPointAtPlayhead(input, human = true) {
   const project = app.snapshot();
   const { projectId, expectedRevision, instanceId, parameterId, key } = input;
+  if (auditioningPattern) throw new Error("Use the Song playhead to set an automation point.");
   if (project.id !== projectId || project.revision !== expectedRevision) throw new Error("Refresh the active Composer revision");
   const instances = [...project.sources.map(source => source.instrument), ...project.mixers.flatMap(mixer => mixer.inserts)];
   const instance = instances.find(item => item.id === instanceId);
@@ -687,10 +698,12 @@ function composerTools() {
     }, true),
     tool("workspace.set", "Focus a project target or select a range in the Composer without creating an undo step.",
       object({ ...expectation, selected: array(entitySchema, 256), focus: str(), range }), input => setWorkspace(input, "mcp")),
-    tool("transport", "Play, pause, stop, seek, loop or inspect native transport. Play without a tick uses the saved project loop. Ticks are relative to song start.", union(
+    tool("transport", "Play a song or audition a pattern. Pause, stop, seek, loop or inspect native transport. Play without a tick uses the saved project loop. Ticks are relative to song start.", union(
       object({ action: choice("play", "pause", "stop", "status") }),
       object({ action: choice("play", "seek"), tick }),
       object({ action: choice("loop"), tick, end: tick }),
+      object({ action: choice("pattern"), patternId: id }),
+      object({ action: choice("pattern"), patternId: id, tick }),
     ), transport),
     tool("automation.point_at_playhead", "Write a module control's base value into the automation clip at the live playhead. Keep linked repeats unchanged and create a clip if needed.",
       pointAtPlayhead, input => setPointAtPlayhead(input, false)),
@@ -800,7 +813,7 @@ async function handle(request, response) {
   }
   if (request.method === "POST" && request.headers.origin !== origin) return json(response, 403, { message: "Same-origin loopback request required" });
   if (request.method === "GET" && request.url === "/api/observe") return json(response, 200, { observation });
-  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, presets, observation, workspaceStamp, workspaceActor, agent: { available: Boolean(bridge), enabled: bridge?.enabled ?? false }, stretch: Boolean(stretch), kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: { ...nativeStatus, frame: Math.max(0, nativeStatus.frame - outputLatency) }, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
+  if (request.method === "GET" && request.url === "/api/state") return json(response, 200, { project: app.snapshot(), definitions, presets, observation, workspaceStamp, workspaceActor, agent: { available: Boolean(bridge), enabled: bridge?.enabled ?? false }, stretch: Boolean(stretch), kickCurves: values["kick-curves"], samples: values.samples, history: app.history(), context: context.read(), native: { ...nativeStatus, auditioningPattern, frame: Math.max(0, nativeStatus.frame - outputLatency) }, preparedRevision, planFrames, warning, saved: diskRevisions.get(app.snapshot().id) === app.snapshot().revision });
   if (request.method === "GET" && request.url.startsWith("/api/waveform?")) {
     const hash = new URL(request.url, origin).searchParams.get("sha256");
     const project = app.snapshot();

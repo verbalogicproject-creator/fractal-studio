@@ -6,6 +6,8 @@ interface FractalDesktop {
   exportWav(range?: { start: number; end: number }): Promise<DesktopResult>;
   relinkWav(): Promise<DesktopResult>;
   openRecent(index: number): Promise<DesktopResult>;
+  loadWorkspace(): Promise<unknown>;
+  saveWorkspace(layout: unknown): Promise<void>;
   onFileAction(listener: (action: DesktopFileAction, index?: number) => void): () => void;
 }
 interface Window {

@@ -53,3 +53,14 @@ its Open Recent list. The automated check supplied file paths at the native
 dialog boundary. The renderer had no Node integration, and a separate HTTP
 client without the desktop session header received 403. The written WAV was
 5,468,732 bytes. Audible PulseAudio and hands-on dialog checks remain open.
+
+The playback selector switches between **Song**, which plays the Playlist,
+and **Pattern**, which auditions the selected pattern from its beginning at
+the tempo of the selected placement. Press Space to play or stop when focus
+is outside an editor control. Pattern audition preserves the project revision
+and uses the existing native instrument and FX routing.
+
+The **Workspace layout** selector provides Arrange, Compose and Mix. Move
+and resize the windows after choosing a preset. The desktop stores the result
+in its data folder and restores it on restart. Verified the Mix layout after
+relaunch and verified that a native Pattern audition kept the song revision.

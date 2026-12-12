@@ -30,6 +30,7 @@ const profile = join(appData, "desktop", createHash("sha256").update(realpathSyn
 mkdirSync(profile, { recursive: true, mode: 0o700 });
 app.setPath("userData", profile);
 const recentFile = join(data, "desktop-recent.json");
+const workspaceFile = join(data, "desktop-workspace.json");
 const token = randomUUID();
 let child, origin, window, pendingFileAction = false;
 let recent = [];
@@ -158,11 +159,32 @@ async function exportWav(range) {
   return { completed: true };
 }
 
+function requireRenderer(event) {
+  if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== origin + "/") {
+    throw new Error("Invalid desktop action origin.");
+  }
+}
+
 function registerFileActions() {
+  let saveLayout = Promise.resolve();
+  ipcMain.handle("fractal:load-workspace", async event => {
+    requireRenderer(event);
+    try {
+      if ((await stat(workspaceFile)).size > 16384) return null;
+      return JSON.parse(await readFile(workspaceFile, "utf8"));
+    } catch { return null; }
+  });
+  ipcMain.handle("fractal:save-workspace", async (event, layout) => {
+    requireRenderer(event);
+    if (!layout || typeof layout !== "object" || layout.version !== 1) throw new Error("Invalid workspace layout.");
+    const contents = JSON.stringify(layout);
+    if (Buffer.byteLength(contents) > 16384) throw new Error("Workspace layout is too large.");
+    const write = saveLayout.then(() => atomicFile(workspaceFile, partial => writeFile(partial, contents, { flag: "wx", mode: 0o600 })));
+    saveLayout = write.catch(() => {});
+    await write;
+  });
   const handle = (name, perform) => ipcMain.handle(`fractal:${name}`, async (event, input) => {
-    if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || event.senderFrame.url !== origin + "/") {
-      throw new Error("Invalid desktop action origin.");
-    }
+    requireRenderer(event);
     if (pendingFileAction) return { completed: false };
     pendingFileAction = true;
     try { return await perform(input); } finally { pendingFileAction = false; }

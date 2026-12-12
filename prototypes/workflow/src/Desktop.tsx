@@ -14,14 +14,19 @@ const KEY = 'fractal.workflow.desktop.v1';
 type DesktopValue = { layout: Layout; presetName: Preset | "custom"; room: Room; canvas: React.RefObject<HTMLDivElement | null>; storage: boolean; focus: (id: WindowId) => void; open: (id: WindowId) => void; close: (id: WindowId) => void; resize: (id: WindowId, rect: Rect) => void; maximize: (id: WindowId) => void; preset: (preset: Preset) => void };
 const DesktopContext = createContext<DesktopValue | null>(null);
 export const useDesktop = () => useContext(DesktopContext)!;
-export function DesktopProvider({ children }: { children: ReactNode }) {
+export function DesktopProvider({ children, persistence }: {
+  children: ReactNode; persistence?: { initial: unknown; save: (layout: Layout) => Promise<void> };
+}) {
   const canvas = useRef<HTMLDivElement>(null);
   const initial = useRef<unknown>(null);
   const [storage, setStorage] = useState(true);
   const [presetName, setPresetName] = useState<Preset | "custom">("arrange");
   const [room, setRoom] = useState<Room>({ width: Math.max(280, innerWidth - (innerWidth > 1000 ? 208 : 56)), height: Math.max(300, innerHeight - 132) });
   const [layout, setLayout] = useState(() => {
-    try { const saved = localStorage.getItem(KEY); initial.current = saved ? JSON.parse(saved) : null; }
+    try {
+      if (persistence) initial.current = persistence.initial;
+      else { const saved = localStorage.getItem(KEY); initial.current = saved ? JSON.parse(saved) : null; }
+    }
     catch { initial.current = null; }
     if (initial.current) setPresetName("custom");
     return initial.current ? restoreLayout(initial.current, room) : createLayout(room);
@@ -43,9 +48,15 @@ export function DesktopProvider({ children }: { children: ReactNode }) {
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    const timer = setTimeout(() => { try { localStorage.setItem(KEY, JSON.stringify(layout)); setStorage(true); } catch { setStorage(false); } }, 300);
+    const timer = setTimeout(async () => {
+      try {
+        if (persistence) await persistence.save(layout);
+        else localStorage.setItem(KEY, JSON.stringify(layout));
+        setStorage(true);
+      } catch { setStorage(false); }
+    }, 300);
     return () => clearTimeout(timer);
-  }, [layout]);
+  }, [layout, persistence]);
   const value: DesktopValue = { layout, presetName, room, canvas, storage,
     focus: id => setLayout(old => focusWindow(old, id)), open: id => { setPresetName("custom"); setLayout(old => setWindowOpen(old, id, true)); },
     close: id => { setPresetName("custom"); setLayout(old => setWindowOpen(old, id, false)); }, resize: (id, rect) => { setPresetName("custom"); setLayout(old => setWindowRect(old, id, rect, room)); },

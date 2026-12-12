@@ -31,7 +31,7 @@ import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
 
 type WorkspaceContext = { selection: (Entity & { available: boolean })[]; focus: string; range: TimeRange };
-type State = { observation?: number; workspaceStamp?: number; workspaceActor?: string; agent?: { available: boolean; enabled: boolean }; kickCurves?: boolean; samples?: boolean; stretch?: boolean; presets?: Record<string, FactoryPreset[]>; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; looping?: boolean; loopUnderruns?: number; streamUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: WorkspaceContext & { recent: { sequence: number; controlId: string; status: string }[] } };
+type State = { observation?: number; workspaceStamp?: number; workspaceActor?: string; agent?: { available: boolean; enabled: boolean }; kickCurves?: boolean; samples?: boolean; stretch?: boolean; presets?: Record<string, FactoryPreset[]>; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; auditioningPattern?: string; looping?: boolean; loopUnderruns?: number; streamUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: WorkspaceContext & { recent: { sequence: number; controlId: string; status: string }[] } };
 const audioFileName = /\.(wav|aiff?|mp3)$/i;
 const rackInstruments = [{ id: "studio.synth.kick", name: "Kick" }, { id: "studio.synth.psybass", name: "Psy Bass" }, { id: "studio.synth.fm", name: "FM Synth Pro" }];
 
@@ -103,7 +103,7 @@ function ModuleEditor({ instance, definition, state, refresh, send, problem, ope
       read(id) { const p = state.current.project, m = [...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)].find(m => m.id === id); if (!m) throw new Error("Module instance unavailable"); return { revision: p.revision, base: (m.state as { params: Record<string, number> }).params, applied: {} }; },
       preview(id, values) {
         const { project, native } = state.current;
-        if (!native.playing || native.looping) return;
+        if (!native.playing || native.looping || native.auditioningPattern) return;
         const tick = tickAtFrame(project.tempo, native.frame, project.end);
         const clip = project.placements.find(item => {
           const curve = project.automation.find(curve => curve.id === item.contentId);
@@ -226,6 +226,7 @@ function Composer({ initial }: { initial: State }) {
   const noteClipboard = useRef<Omit<Note, "id" | "sourceId">[]>([]);
   const [filesOpen, setFilesOpen] = useState(false);
   const [projectName, setProjectName] = useState("");
+  const [playMode, setPlayMode] = useState<"song" | "pattern">("song");
   const [rangeOpen, setRangeOpen] = useState(false);
   const [startBar, setStartBar] = useState(1), [lastBar, setLastBar] = useState(2);
   const [automationId, setAutomation] = useState("");
@@ -311,7 +312,7 @@ function Composer({ initial }: { initial: State }) {
   }, [centerPitch, source?.id, pattern?.id]);
   const patternLength = pattern?.length ?? 3840;
   const pianoMarks = useTimeMarks(p.meter, 0, patternLength, pianoWidth);
-  const playTick = state.native.playing ? tickAtFrame(p.tempo, state.native.frame, p.end) : undefined;
+  const playTick = state.native.playing && !state.native.auditioningPattern ? tickAtFrame(p.tempo, state.native.frame, p.end) : undefined;
   const instances = [...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)], editor = instances.find(m => m.id === editorId), definition = state.definitions.find(d => d.id === editor?.moduleId);
   const editorSource = p.sources.find(item => item.instrument.id === editorId);
   const editorMixer = editorSource?.mixerId ?? p.mixers.find(item => item.inserts.some(fx => fx.id === editorId))?.id;
@@ -736,9 +737,23 @@ function Composer({ initial }: { initial: State }) {
     a.href = result.url; a.download = range ? "Fractal-range.wav" : "Fractal-composition.wav"; a.click();
     setNotice("Native WAV exported.");
   }
+  async function play() {
+    if (playMode === "pattern" && pattern) {
+      await api("transport", { action: "pattern", patternId: pattern.id, tick: clip?.start ?? 0 });
+      setNotice(`Auditioning ${pattern.name}.`);
+    } else {
+      await api("transport", { action: "play" });
+      setNotice(p.loop.enabled ? "Playing the saved Playlist loop." : "Playing song.");
+    }
+    await refresh();
+  }
+  async function stop() {
+    await api("transport", { action: "stop" });
+    await refresh();
+  }
   useEffect(() => {
     const bridge = window.fractalDesktop;
-    if (bridge) return bridge.onFileAction((action, index) => {
+    const removeFileAction = bridge?.onFileAction((action, index) => {
       if (busy) return;
       if (action === "new") setFilesOpen(true);
       if (action === "open") invoke(() => openDesktopProject());
@@ -747,21 +762,41 @@ function Composer({ initial }: { initial: State }) {
       if (action === "saveAs") invoke(downloadBundle);
       if (action === "export") invoke(() => exportWav());
     });
-    const handleSave = (event: KeyboardEvent) => {
-      if (!busy && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    const shortcuts = (event: KeyboardEvent) => {
+      if (busy || event.defaultPrevented) return;
+      if (!bridge && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
         invoke(saveCurrent);
       }
+      if (event.code === "Space" && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey &&
+          !menu && !quickEdit && !editorId &&
+          !(event.target instanceof HTMLElement && event.target.closest("input, textarea, select, button, [contenteditable], [role=slider]"))) {
+        event.preventDefault();
+        invoke(stateRef.current.native.playing ? stop : play);
+      }
     };
-    window.addEventListener("keydown", handleSave);
-    return () => window.removeEventListener("keydown", handleSave);
+    window.addEventListener("keydown", shortcuts);
+    return () => { removeFileAction?.(); window.removeEventListener("keydown", shortcuts); };
   });
   const observe = () => {};
   return <div className="app studio-app composer-app">
-    <header className="topbar"><div className="brand"><span className="brand-mark">F</span><div><span className="wordmark">FRACTAL</span><span className="subtitle">{window.fractalDesktop ? "DESKTOP" : "NATIVE COMPOSITION PREVIEW"}</span></div></div><div className="project-heading"><strong>{p.name}</strong><small>{state.saved ? "Saved" : "In memory"} · revision {p.revision}</small></div><div className="transport"><button disabled={busy} onClick={() => invoke(async () => { await api("transport", { action: "play" }); await refresh(); setNotice(p.loop.enabled ? "Playing the saved Playlist loop." : "Playing native project audio. Structural edits pause; module parameter commits deliver live."); })}>▶ Play song</button><button disabled={busy || !state.native.playing} onClick={() => invoke(async () => { await api("transport", { action: "stop" }); await refresh(); })}>■ Stop</button><output>{(state.native.frame / 48000).toFixed(1)} s</output><span>{p.tempo[0].bpm} BPM</span></div></header>
+    <header className="topbar"><div className="brand"><span className="brand-mark">F</span><div><span className="wordmark">FRACTAL</span><span className="subtitle">{window.fractalDesktop ? "DESKTOP" : "NATIVE COMPOSITION PREVIEW"}</span></div></div><div className="project-heading"><strong>{p.name}</strong><small>{state.saved ? "Saved" : "In memory"} · revision {p.revision}</small></div><div className="transport">
+      <select aria-label="Playback mode" value={playMode === "pattern" && !pattern ? "song" : playMode}
+        onChange={event => setPlayMode(event.target.value === "pattern" ? "pattern" : "song")}>
+        <option value="song">Song</option><option value="pattern" disabled={!pattern}>Pattern</option>
+      </select>
+      <button disabled={busy} onClick={() => invoke(play)}>▶ Play {playMode === "pattern" && pattern ? "pattern" : "song"}</button>
+      <button disabled={busy || !state.native.playing} onClick={() => invoke(stop)}>■ Stop</button><output>{(state.native.frame / 48000).toFixed(1)} s</output><span>{p.tempo[0].bpm} BPM</span></div></header>
     <nav className="workspace-toolbar" aria-label="Workspace editors">
       {state.samples && <button type="button" aria-expanded={assetsOpen} onClick={() => setAssetsOpen(!assetsOpen)}>Assets</button>}
       {EDITORS.map(item => <button key={item.id} onClick={() => desktop.open(item.id)}>{item.name}</button>)}
+      <select aria-label="Workspace layout" value={desktop.presetName} onChange={event => {
+        const name = event.target.value;
+        if (name === "arrange" || name === "compose" || name === "mix") desktop.preset(name);
+      }}>
+        <option value="custom" disabled>Custom</option>
+        <option value="arrange">Arrange</option><option value="compose">Compose</option><option value="mix">Mix</option>
+      </select>
       <span className="toolbar-spacer"/>
       <button disabled={busy || !state.history.undo.length} onClick={() => invoke(() => history("undo"))}>Undo</button>
       <button disabled={busy || !state.history.redo.length} onClick={() => invoke(() => history("redo"))}>Redo</button>
@@ -1049,4 +1084,6 @@ function NoteFields({ note, disabled, commit, remove }: { note: Note; disabled: 
   return <form className="composer-note-fields" onSubmit={e => { e.preventDefault(); commit(draft); }}>{(["pitch", "start", "duration", "velocity"] as const).map(key => <label key={key}>{key}<input aria-label={`Note ${key}`} type="number" value={draft[key]} min={key === "duration" ? 1 : 0} max={key === "pitch" ? 127 : key === "velocity" ? 1 : undefined} step={key === "velocity" ? .01 : 1} disabled={disabled} onChange={e => setDraft({ ...draft, [key]: Number(e.target.value) })}/></label>)}<button disabled={disabled}>Apply note</button><button type="button" disabled={disabled} onClick={remove}>Delete note</button></form>;
 }
 const initial = await api("state");
-createRoot(document.getElementById("root")!).render(<DesktopProvider><Composer initial={initial}/></DesktopProvider>);
+const bridge = window.fractalDesktop;
+const persistence = bridge ? { initial: await bridge.loadWorkspace().catch(() => null), save: bridge.saveWorkspace } : undefined;
+createRoot(document.getElementById("root")!).render(<DesktopProvider persistence={persistence}><Composer initial={initial}/></DesktopProvider>);
