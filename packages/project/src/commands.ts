@@ -1,5 +1,5 @@
 import { array, bool, choice, fail, id, jsonData, num, object, str, tick, duration, union, type Schema, type Infer } from "./schema.ts";
-import { compatibleInstrumentSettings, audioFadeSchema, audioStretchPercent, clipSourceLength, clipStretch, automationPointSchema, automationSchema, moduleSchema, insertSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
+import { compatibleInstrumentSettings, audioFadeSchema, audioGainDb, audioStretchPercent, clipSourceLength, clipStretch, automationPointSchema, automationSchema, moduleSchema, insertSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
 
 function find<T extends { id: string }>(items: T[], key: string): T {
   return items.find(x => x.id === key) ?? fail("MISSING", `entity not found: ${key}`);
@@ -218,6 +218,13 @@ export const commands = {
     clip.audio = next;
     clip.offset = start;
     clip.duration = Math.min(p.end - clip.start, length - start, Math.max(1, end - start));
+  }),
+  "audio.gain": define("Set audio clip gain before the mixer", object({
+    placementId: id, gainDb: audioGainDb,
+  }), "placement", "placementId", (p, a) => {
+    const clip = find(p.placements, a.placementId);
+    if (!("audio" in clip)) fail("UNAVAILABLE", "Audio clip gain is unavailable");
+    clip.audio = { ...clip.audio, gainDb: a.gainDb };
   }),
   "audio.fade": define("Set a Playlist audio fade in source ticks", object({
     placementId: id, edge: choice("in", "out"), fade: audioFadeSchema,

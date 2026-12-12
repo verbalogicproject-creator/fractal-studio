@@ -50,13 +50,22 @@ export const audioFadeSchema = object({ offset: tick, duration: tick });
 const fadeFields = { fades: object({ in: audioFadeSchema, out: audioFadeSchema }) };
 export const audioStretchPercent = num(50, 200, true);
 const stretchFields = { stretch: audioStretchPercent };
+export const audioGainDb = num(-60, 18);
+const gainFields = { gainDb: audioGainDb };
 const audioPlacement = union(
+  object({ ...audioPlacementFields, ...fadeFields, ...stretchFields, ...gainFields }),
+  object({ ...audioPlacementFields, ...fadeFields, ...gainFields }),
+  object({ ...audioPlacementFields, ...stretchFields, ...gainFields }),
+  object({ ...audioPlacementFields, ...gainFields }),
   object({ ...audioPlacementFields, ...fadeFields, ...stretchFields }),
   object({ ...audioPlacementFields, ...fadeFields }),
   object({ ...audioPlacementFields, ...stretchFields }),
   object(audioPlacementFields),
 );
 type AudioPlacement = Infer<typeof audioPlacement>;
+export function clipGainDb(audio: AudioPlacement): number {
+  return "gainDb" in audio ? audio.gainDb : 0;
+}
 export function clipStretch(audio: AudioPlacement): number {
   return "stretch" in audio ? audio.stretch : 100;
 }

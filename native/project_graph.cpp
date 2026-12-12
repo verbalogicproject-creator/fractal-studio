@@ -116,6 +116,7 @@ struct PreparedClip {
   int mixer;
   std::uint64_t start,end,offset;
   Fade fadeIn,fadeOut;
+  float clipGain;
   static float fadePosition(const Fade& fade, std::uint64_t frame) noexcept {
     if(frame<=fade.start)return 0;
     if(frame>=fade.end)return 1;
@@ -124,7 +125,7 @@ struct PreparedClip {
   float gain(std::uint64_t position) const noexcept {
     const auto gainIn=fadeIn.start<fadeIn.end?fadePosition(fadeIn,position):1.f;
     const auto gainOut=fadeOut.start<fadeOut.end?1.f-fadePosition(fadeOut,position):1.f;
-    return gainIn*gainOut;
+    return clipGain*gainIn*gainOut;
   }
   bool mix(Buffer& buffer, std::uint64_t frame, std::uint64_t limit) const noexcept {
     const auto last=std::min(limit,end);
@@ -207,7 +208,7 @@ Plan readPlan(const std::string& path) {
   std::ifstream in(path); require(bool(in),"Cannot open prepared plan");
   std::string magic; int version, rate; std::size_t ni,nm,ne,na=0; Plan p;
   require(bool(in>>magic>>version>>rate>>p.frames>>ni>>nm>>ne),"Malformed plan header");
-  require(magic=="FRACTAL_PLAN"&&(version>=1&&version<=6)&&rate==48000,"Unsupported native plan version/rate");
+  require(magic=="FRACTAL_PLAN"&&(version>=1&&version<=7)&&rate==48000,"Unsupported native plan version/rate");
   if(version>=4)require(bool(in>>na)&&na<=maxAudioClips,"Audio clip count bound exceeded");
   require(p.frames>0&&p.frames<=48000ull*60*30&&ni<=maxInstances&&nm>0&&nm<=maxMixers&&ne<=maxEvents,"Plan bounds exceeded");
   for(std::size_t i=0;i<ni;++i) { Instance x; require(bool(in>>std::quoted(x.id)>>std::quoted(x.module)>>x.mixer),"Malformed instance");if(version>=2)require(bool(in>>std::quoted(x.samplePath))&&x.samplePath.size()<4096,"Malformed resident path");p.instances.push_back(std::move(x)); }
@@ -241,6 +242,7 @@ Plan readPlan(const std::string& path) {
       require(bool(in>>streaming)&&(streaming==0||streaming==1),"Malformed audio streaming flag");
       clip.streaming=streaming!=0;
     }
+    if(version>=7)require(bool(in>>clip.clipGain),"Malformed audio clip gain");
     p.audio.push_back(std::move(clip));
   }
   std::string extra;require(!(in>>extra),"Trailing plan data");return p;
@@ -313,8 +315,9 @@ struct Graph::Impl {
         pcm=&resource->second;
       }
       const auto validFade=[](const Fade& fade){return fade.start<=fade.end&&fade.end<=48000ull*60*30+3000;};
+      require(std::isfinite(clip.clipGain)&&clip.clipGain>=0.001f&&clip.clipGain<=7.944f,"Invalid audio clip gain");
       require(validFade(clip.fadeIn)&&validFade(clip.fadeOut),"Invalid audio fades");
-      clips.push_back({pcm,stream,clip.mixer,clip.start,clip.end,clip.offset,clip.fadeIn,clip.fadeOut});
+      clips.push_back({pcm,stream,clip.mixer,clip.start,clip.end,clip.offset,clip.fadeIn,clip.fadeOut,clip.clipGain});
     }
     std::stable_sort(clips.begin(),clips.end(),[](const auto& a,const auto& b){return a.start<b.start;});
     activeClips.reserve(clips.size());

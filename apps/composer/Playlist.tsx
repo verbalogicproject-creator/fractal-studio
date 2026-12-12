@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { Command } from "../../packages/project/src/commands.ts";
-import { clipSourceLength, clipStretch, mixerChannelNumbers, type Project } from "../../packages/project/src/model.ts";
+import { clipGainDb, clipSourceLength, clipStretch, mixerChannelNumbers, type Project } from "../../packages/project/src/model.ts";
 import { barAt, snapTick } from "../../packages/engine/musical-grid.ts";
 import { frameAtTick } from "../../packages/engine/automation.ts";
 import { beyondSlop } from "../../packages/engine/music/grid.ts";
@@ -251,6 +251,39 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
         }}/></label>;
     });
   }
+  function crossfadeAction(clip: Extract<Placement, { audio: unknown }>): Action {
+    const alternatives = project.placements.flatMap(other => {
+      if (!("audio" in other) || other.id === clip.id || other.laneId !== clip.laneId) return [];
+      const [left, right] = clip.start < other.start ? [clip, other] : [other, clip];
+      const end = left.start + left.duration, start = right.start;
+      if (left.start >= start || end <= start || end >= right.start + right.duration) return [];
+      const fades = [left, right].map(item => {
+        const sourceTick = (tick: number) => item.offset + Math.round((frameAtTick(tempo, tick) - frameAtTick(tempo, item.start))
+          * item.audio.sourceBpm * project.ppq / (48000 * 60));
+        const offset = sourceTick(start), duration = sourceTick(end) - offset;
+        return { offset, duration, end: offset + duration, length: clipSourceLength(item.audio) };
+      });
+      if (fades.some(fade => fade.duration <= 0 || fade.end > fade.length)) return [];
+      const edits: Command[] = [left, right].map((item, index) => ({
+        type: "audio.fade", args: { placementId: item.id, edge: index === 0 ? "out" : "in",
+          fade: { offset: fades[index].offset, duration: fades[index].duration } },
+      }));
+      return [{ other, edits }];
+    });
+    return { label: "Crossfade with…", disabled: busy || !alternatives.length, run: () => {
+      if (alternatives.length === 1) {
+        submit(alternatives[0].edits, "Crossfade Playlist clips");
+        return;
+      }
+      setQuickEdit({ kind: "choice", title: "Crossfade with", label: "Overlapping clip",
+        choices: alternatives.map(({ other }) => ({ value: other.id, label: `${nameOf(other)} · bar ${barAt(meter, other.start).number}` })),
+        apply: id => {
+          const choice = alternatives.find(({ other }) => other.id === id);
+          if (choice) submit(choice.edits, "Crossfade Playlist clips");
+        },
+      });
+    } };
+  }
   function splitAudio(clip: Placement, at: number) {
     const left = at - clip.start;
     submit([
@@ -343,6 +376,17 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
       {selected && "audio" in selected && <label>Clip FX <select aria-label="Clip FX channel" value={selected.audio.mixerId} disabled={busy}
         onChange={event => submit([{ type: "audio.route", args: { placementId: selected.id, mixerId: event.target.value } }],
           "Route Playlist WAV")}>{fxOptions}</select></label>}
+      {selected && "audio" in selected && <label>Gain (dB) <input className="playlist-fade-input"
+        aria-label="Clip gain dB" type="number" min={-60} max={18} step={0.1} disabled={busy}
+        key={`${selected.id}:${clipGainDb(selected.audio)}`} defaultValue={clipGainDb(selected.audio)}
+        onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
+        onBlur={event => {
+          const value = event.currentTarget.valueAsNumber, previous = clipGainDb(selected.audio);
+          event.currentTarget.value = String(previous);
+          if (Number.isFinite(value) && value >= -60 && value <= 18 && value !== previous) {
+            submit([{ type: "audio.gain", args: { placementId: selected.id, gainDb: value } }], "Set Playlist clip gain");
+          }
+        }}/></label>}
       {selected && "audio" in selected && audioFadeFields(selected)}
       {stretchAvailable && selected && "audio" in selected && <label>Stretch (%) <input className="playlist-fade-input"
         type="number" aria-label="Clip stretch percent" min={50} max={Math.max(100, stretchMaximum(selected.audio))} step={1} disabled={busy}
@@ -447,6 +491,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
                     { label: "Open FX strip", run: () => showMixer(mixerId) },
                     { label: "Route to FX…", disabled: busy, run: () => routeAudio(clip) },
                   ] : []),
+                  ...("audio" in clip ? [crossfadeAction(clip)] : []),
                   ...(clip.kind === "audio" ? [{ label: "Split here", run: () => splitAudio(clip, split),
                     disabled: busy || split <= clip.start || split >= clip.start + clip.duration }] : []),
                   { label: clip.kind === "automation" ? "Open automation" : "Open piano roll", run: () => open(clip), disabled: clip.kind === "audio" },
@@ -454,11 +499,9 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
                   { label: "Repeat linked", run: () => repeat(clip), disabled: busy || clip.start + clip.duration * 2 > project.end },
                   { label: "Remove clip", run: () => submit([{ type: "placement.remove", args: { placementId: clip.id } }], "Remove clip"), disabled: busy },
                 ]);
-              const handlers = handlersAt(range?.start ?? clip.start + Math.floor(clip.duration / 2));
               return <div key={clip.id} role="button" tabIndex={0} aria-label={`Select ${clip.id}`} title={name}
                 className={`playlist-clip clip-${clip.kind}${active ? " clip-selected" : ""}`}
                 style={{ left: position(shown.start), width: position(shown.duration), top: row * 64 + 3 }}
-                {...handlers}
                 onContextMenu={event => {
                   const lanes = event.currentTarget.parentElement!.getBoundingClientRect();
                   const tick = tickAt(event.clientX, lanes);
@@ -497,7 +540,9 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
                 onKeyDown={event => {
                   if (event.key === "Enter") { event.preventDefault(); open(clip); }
                   if (event.key === " ") { event.preventDefault(); select(clip); }
-                  handlers.onKeyDown?.(event);
+                  if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                    handlersAt(range?.start ?? clip.start + Math.floor(clip.duration / 2)).onKeyDown?.(event);
+                  }
                 }}>
                 <span className="playlist-clip-label">{name}</span>
                 <ClipPreview project={project} clip={shown} peaks={waveforms[media.get(clip.contentId)?.sha256 ?? ""]}/>

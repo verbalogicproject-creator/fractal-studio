@@ -17,7 +17,7 @@ struct Mixer {
 struct MeterReading { std::string instance, parameter; float value; };
 struct Event { std::uint64_t frame; int instance, voice; std::string parameter; float value; };
 struct Fade { std::uint64_t start=0, end=0; };
-struct AudioClip { std::string path; int mixer; std::uint64_t start, end, offset; Fade fadeIn{}, fadeOut{}; bool streaming=false; };
+struct AudioClip { std::string path; int mixer; std::uint64_t start, end, offset; Fade fadeIn{}, fadeOut{}; bool streaming=false; float clipGain=1.f; };
 struct Plan { std::uint64_t frames; std::vector<Instance> instances; std::vector<Mixer> mixers; std::vector<Event> events; std::vector<AudioClip> audio{}; };
 Plan readPlan(const std::string& path);
 class Graph {

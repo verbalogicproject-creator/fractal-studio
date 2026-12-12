@@ -57,3 +57,10 @@ from the Assets Browser passed. The browser and packaged Electron checks
 also exercised portable Save As and reopen. The long-media WAV is at
 `~/Downloads/Fractal-Desktop-Preview/Fractal-Long-Media-Late-Range.wav`.
 Sustained device playback and long-clip stretch remain open.
+
+Playlist **Gain (dB)** applies before the clip feeds its FX strip. Right-click
+overlapping audio clips on one lane and choose **Crossfade with…** for
+complementary fades. Both fades form one undo step. The Linux browser check
+applied −6 dB, measured a 0.50119 peak ratio in the native range render,
+then rendered the crossfade and verified byte-identical undo of the combined
+edit. The example is `~/Downloads/Fractal-Desktop-Preview/Playlist-Clip-Crossfade.wav`.

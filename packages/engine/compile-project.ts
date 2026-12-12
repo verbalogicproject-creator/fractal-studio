@@ -1,6 +1,6 @@
 // Control-plane compilation only. Reuses Studio's pinned pure scheduler; native
 // processing never calls JavaScript. Unsupported features fail before playback.
-import { clipStretch, isInsertBypassed, validateProject, PPQ, type Project } from "../project/src/model.ts";
+import { clipGainDb, clipStretch, isInsertBypassed, validateProject, PPQ, type Project } from "../project/src/model.ts";
 import { instancePin, validateBase, fromNormalized, type Catalogue, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import { curveControls, curveModuleId, curveUsesControl } from "../../../instruments-plugins/kick/curve-state.ts";
 import { automationGrid, curveValue, frameAtTick } from "./automation.ts";
@@ -13,7 +13,7 @@ export interface PreparedPlan {
   instances: { id: string; module: string; mixer: number; samplePath?: string }[];
   mixers: { output: number; gain: number; pan: number; mute: boolean; inserts: number[]; route?: MixerRoute }[];
   events: { frame: number; instance: number; voice: number; parameter: string; value: number }[];
-  audio?: { path: string; mixer: number; start: number; end: number; offset: number; fades?: [number, number, number, number]; streaming?: true }[];
+  audio?: { path: string; mixer: number; start: number; end: number; offset: number; fades?: [number, number, number, number]; streaming?: true; gain?: number }[];
   revision: number;
 }
 export function playlistWavKey(hash: string, percent: number): string {
@@ -48,7 +48,9 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
     const sourceBpm = "audio" in clip ? clip.audio.sourceBpm : p.tempo[0].bpm;
     const sourceFrame = (tick: number) => Math.round(tick * 60 * 48000 / (PPQ * sourceBpm));
     const fades = "audio" in clip && "fades" in clip.audio ? clip.audio.fades : undefined;
+    const gainDb = "audio" in clip ? clipGainDb(clip.audio) : 0;
     if (end > start) audio.push({ path, mixer, start, end, offset: sourceFrame(clip.offset),
+      ...(gainDb !== 0 ? { gain: 10 ** (gainDb / 20) } : {}),
       ...(streamed.has(key) ? { streaming: true as const } : {}),
       ...(fades ? { fades: [sourceFrame(fades.in.offset), sourceFrame(fades.in.offset + fades.in.duration),
         sourceFrame(fades.out.offset), sourceFrame(fades.out.offset + fades.out.duration)] } : {}) });
@@ -208,10 +210,11 @@ export function encodePlan(plan: PreparedPlan): string {
   const quote = (value: string) => JSON.stringify(value);
   const withSamples = plan.instances.some(instance => instance.samplePath !== undefined);
   const withAudio = Boolean(plan.audio?.length);
-  const withStreaming = Boolean(plan.audio?.some(clip => clip.streaming));
+  const withGain = Boolean(plan.audio?.some(clip => clip.gain !== undefined));
+  const withStreaming = withGain || Boolean(plan.audio?.some(clip => clip.streaming));
   const withFades = Boolean(plan.audio?.some(clip => clip.fades)) || withStreaming;
   const withRouting = withAudio || plan.mixers.some(m => m.route && (!m.route.dry || m.route.sends.length || m.route.inputDelay || m.route.outputDelay));
-  const version = withStreaming ? 6 : withFades ? 5 : withAudio ? 4 : withRouting ? 3 : withSamples ? 2 : 1;
+  const version = withGain ? 7 : withStreaming ? 6 : withFades ? 5 : withAudio ? 4 : withRouting ? 3 : withSamples ? 2 : 1;
   return [`FRACTAL_PLAN ${version} 48000 ${plan.frames} ${plan.instances.length} ${plan.mixers.length} ${plan.events.length}${withAudio ? ` ${plan.audio!.length}` : ""}`,
     ...plan.instances.map(x => `${quote(x.id)} ${quote(x.module)} ${x.mixer}${version >= 2 ? ` ${quote(x.samplePath ?? "")}` : ""}`),
     ...plan.mixers.map(m => {
@@ -222,5 +225,5 @@ export function encodePlan(plan: PreparedPlan): string {
         ...route.sends.flatMap(send => [send.output, send.gain, Number(send.pre), send.delay])].join(" ");
     }),
     ...plan.events.map(e => `${e.frame} ${e.instance} ${e.voice} ${quote(e.parameter)} ${e.value}`),
-    ...(plan.audio ?? []).map(clip => `${quote(clip.path)} ${clip.mixer} ${clip.start} ${clip.end} ${clip.offset}${withFades ? ` ${(clip.fades ?? [0, 0, 0, 0]).join(" ")}` : ""}${withStreaming ? ` ${Number(Boolean(clip.streaming))}` : ""}`), ""].join("\n");
+    ...(plan.audio ?? []).map(clip => `${quote(clip.path)} ${clip.mixer} ${clip.start} ${clip.end} ${clip.offset}${withFades ? ` ${(clip.fades ?? [0, 0, 0, 0]).join(" ")}` : ""}${withStreaming ? ` ${Number(Boolean(clip.streaming))}` : ""}${withGain ? ` ${clip.gain ?? 1}` : ""}`), ""].join("\n");
 }
