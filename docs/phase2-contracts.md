@@ -18,6 +18,16 @@ Owner requirement: a seven-octave piano roll with editable pitches throughout, r
 
 The current prototype's single editable C2 row remains a declared simulation limit. Expanding it is not a Phase2 implementation task or a prerequisite for reviewing the already-prototyped pattern/source/mixer relationships. This phase allocation is the coordinator's recommendation for owner review; the seven-octave/all-pitch requirement itself is recorded now.
 
+## Context-aware menus and rack add-source action
+
+Owner-approved requirement UX07/UX08: meaningful objects across the DAW have tailored right-click menus, and the channel rack has a persistent add-source “+”. The channel-rack screenshot is one example, not a rack-only scope or a requirement to duplicate every FL action.
+
+Phase2 defines the shared action/target/context contracts: stable target identity, selection and edit scope, current revision, available actions and unavailable reasons. Derive action schemas/capabilities from the existing command registry; the menu, keyboard, GUI toolbar and admitted MCP actions invoke the same validation/undo path. Opening a menu does not edit musical content. Revalidate targets on execution so stale/deleted selections cannot operate on another object. Define add-source/instrument selection and routing as explicit commands; default new-versus-existing mixer assignment remains a design choice, not an implicit decision here.
+
+Phase3 exposes host-neutral parameter defaults, capabilities and gestures used by module-control menus. Phase5 builds the actual per-target menus (notes, pattern/audio/automation clips, sources, mixer channels, effect slots, controls and relevant empty space), keyboard access and the rack “+” chooser. Offer only implemented actions; disabled/unavailable reasons remain explicit. Phase6 extends media/recording actions when those features arrive. Phase7 integrates verified external-plugin host actions without promising access to a plugin's own internal widget menus. Phase8 completes Copilot/MCP parity through the same registry; the early Phase2 adapter exposes only its implemented subset.
+
+Acceptance progresses from Phase2 target/scope/discovery/stale/undo contracts to Phase5 right-click/keyboard/focus and correct-object GUI journeys. Source addition must not silently clone existing content or alter routing elsewhere. These are approved future requirements, not changes to the current prototype or a claim that menus are implemented.
+
 ## Build sequence
 
 1. A DOM-free project package: independently versioned Fractal envelope, deterministic runtime validation, portable identifiers/media references, explicit migration boundary. Separate sources, note patterns, arrangement placements/lanes and mixer channels; ordered insert instances, groups/returns/master, notes/audio/automation, tempo/meter/sections/loop/end. Module/plugin state and missing-resource identities stay data, not executable metadata. Non-musical workspace selection/layout is separate. Use existing Studio semantics as reviewed reference; no dependency on Studio apps/data and no wholesale source import.
