@@ -11,6 +11,7 @@ import { createInterface } from "node:readline";
 import { randomUUID, createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { createStarter } from "../packages/engine/starter.ts";
+import { defaultKickClick, prepareKickClicks } from "../packages/engine/kick-click.ts";
 import { automationGrid, frameAtTick, replaceTouch, tickAtFrame } from "../packages/engine/automation.ts";
 import { compileProject, encodePlan } from "../packages/engine/compile-project.ts";
 import { Context, commands, errorData } from "../packages/project/src/index.ts";
@@ -85,23 +86,27 @@ class Native {
 async function getNative() { native ??= new Native(); await native.ready; return native; }
 const residentDirectory = resolve(data, "media");
 async function withPreparedProject(project, work) {
+  const load = async hash => {
+    const media = project.media.find(item => item.sha256 === hash && item.path === `media/${hash}.wav`);
+    if (!media || media.availability !== "available") throw new Error("Sample reference is missing from the project");
+    return loadResidentWav(residentDirectory, hash);
+  };
+  const prepared = await prepareKickClicks(project, definitions, load);
   const folder = await mkdtemp(resolve(tmpdir(), "fractal-project-prepared-"));
   try {
     const paths = new Map();
     let budget = 6 * 1024 * 1024;
-    for (const { instrument: instance } of project.sources) if (instance.moduleId === "studio.synth.samplesynth") {
+    for (const { instrument: instance } of prepared.project.sources) if (instance.moduleId === "studio.synth.samplesynth") {
       const hash = instance.state.sampleSha256;
       if (paths.has(hash)) continue;
-      const media = project.media.find(item => item.sha256 === hash && item.path === `media/${hash}.wav`);
-      if (!media || media.availability !== "available") throw new Error("Sample reference is missing from the project");
-      const sample = await loadResidentWav(residentDirectory, hash);
+      const sample = prepared.derived.get(hash) ?? await load(hash);
       budget -= sample.frames * sample.channels.length;
       if (budget < 0) throw new Error("Resident sample graph memory bound exceeded");
       const path = resolve(folder, `${hash}.f32`);
       await writeFile(path, encodeNativeResident(sample), { flag: "wx" });
       paths.set(hash, path);
     }
-    return await work(compileProject(project, catalogue, 1, paths), folder);
+    return await work(compileProject(prepared.project, catalogue, 1, paths), folder, prepared.maxClickFrames);
   } finally { await rm(folder, { recursive: true, force: true }); }
 }
 async function prepare(frame = 0, loopEnd = undefined) {
@@ -167,6 +172,7 @@ async function touchGesture(input) {
         edits.push({ type: "automation.make_unique", args: { placementId: clip.id, automationId } });
       }
       edits.push({ type: "automation.points", args: { automationId, points: next } });
+      if (input.additional?.length) edits.push({ type: "instance.parameters", args: { instanceId: touch.instanceId, values: input.additional } });
       const receipt = await app.execute({ projectId: touch.projectId, expectedRevision: touch.revision, key: `touch-${touch.key}`, label: "Capture Touch automation", operation: "edit", commands: edits });
       try { await persist(); } catch (error) { warning = `Touch saved in memory: ${error.message}`; }
       await releaseTouch();
@@ -247,6 +253,24 @@ async function handle(request, response) {
   }
   if (request.method === "POST") {
     const url = new URL(request.url, origin);
+    if (url.pathname === "/api/kick-click" && values.samples && values["kick-curves"]) {
+      const project = app.snapshot(), instanceId = url.searchParams.get("instanceId");
+      const revision = Number(url.searchParams.get("revision"));
+      if (revision !== project.revision || !project.sources.some(s => s.instrument.id === instanceId && s.instrument.moduleId === "studio.synth.kick")) throw new Error("Kick changed before click import");
+      const name = (url.searchParams.get("name") || "Kick click").trim().slice(0, 120);
+      const bytes = await readBody(request, maxResidentWavBytes);
+      const { filename, sample } = await collectResidentWav(residentDirectory, bytes, prepared => {
+        if (prepared.frames < 2 || prepared.frames > prepared.rate * 3) throw new Error("Load a click WAV between 2 frames and 3 seconds");
+      });
+      const mediaPath = `media/${filename}`, settings = defaultKickClick(sample.sha256), edits = [];
+      if (!project.media.some(item => item.path === mediaPath)) edits.push({ type: "media.add", args: { id: `media-${sample.sha256}`, path: mediaPath, sha256: sample.sha256, availability: "available", licence: "user-supplied", provenance: name } });
+      edits.push({ type: "kick.click", args: { instanceId, enabled: true, settings } });
+      await releaseTouch();
+      const receipt = await app.execute({ projectId: project.id, expectedRevision: revision, key: `click-${randomUUID()}`, label: "Load Kick click", operation: "edit", commands: edits });
+      if (native && !native.dead) { nativeStatus = await native.send("pause"); preparedRevision = -1; }
+      try { await persist(); } catch (error) { warning = `Kick click kept in memory: ${error.message}`; }
+      return json(response, 200, { ...receipt, warning });
+    }
     if (url.pathname === "/api/sample" && values.samples) {
       const name = (url.searchParams.get("name") || "Sample").trim().slice(0, 120);
       const revision = Number(url.searchParams.get("revision"));
@@ -294,18 +318,19 @@ async function handle(request, response) {
       const source = project.sources.find(source => source.instrument.id === input.instanceId && source.instrument.moduleId === "studio.synth.kick");
       if (!source || typeof input.withBass !== "boolean") throw new Error("Kick instance unavailable");
       source.instrument.state.kickCurves = validateKickCurves(input.curves);
-      return await withPreparedProject(project, async (plan) => {
-      const index = plan.instances.findIndex(instance => instance.id === input.instanceId);
-      if (input.withBass) {
-        plan.frames = Math.min(plan.frames, 4 * 48000);
-        plan.events = plan.events.filter(event => event.frame < plan.frames);
-      } else {
-        plan.frames = Math.ceil((input.curves.durationMs + 80) * 48);
-        plan.instances = [{ ...plan.instances[index], mixer: 0 }];
-        plan.mixers = [{ output: -1, gain: .7, pan: 0, mute: false, inserts: [] }];
-        plan.events = plan.events.filter(event => event.frame === 0 && event.instance === index && event.voice === -1).map(event => ({ ...event, instance: 0 }));
-        plan.events.push({ frame: 0, instance: 0, voice: 0, parameter: "gain", value: .8 }, { frame: 0, instance: 0, voice: 0, parameter: "gate", value: 1 });
+      if (!input.withBass) {
+        const master = project.mixers.find(mixer => mixer.kind === "master");
+        source.mixerId = master.id;
+        project.mixers = [{ ...master, gain: .7, pan: 0, mute: false, inserts: [] }];
+        project.sources = [source];
+        project.lanes = [{ id: "soloLane", name: "Kick audition" }];
+        project.patterns = [{ id: "soloKick", name: "Kick hit", length: 960, notes: [{ id: "soloNote", sourceId: source.id, start: 0, duration: 120, pitch: 36, velocity: .8 }] }];
+        project.placements = [{ id: "soloPlacement", laneId: "soloLane", kind: "pattern", contentId: "soloKick", start: 0, duration: 960, offset: 0 }];
+        project.automation = []; project.connections = [];
       }
+      return await withPreparedProject(project, async (plan, _folder, clickFrames) => {
+      plan.frames = input.withBass ? Math.min(plan.frames, 4 * 48000) : Math.max(Math.ceil(input.curves.durationMs * 48), clickFrames) + 3840;
+      plan.events = plan.events.filter(event => event.frame < plan.frames);
       const folder = await mkdtemp(resolve(tmpdir(), "fractal-kick-audition-"));
       try {
         const inputPath = resolve(folder, "kick.plan"), outputPath = resolve(folder, "kick.wav");

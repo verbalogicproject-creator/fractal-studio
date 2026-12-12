@@ -59,6 +59,21 @@ export const commands = {
     if (instance.state && typeof instance.state === "object" && !Array.isArray(instance.state) && instance.state.sdkVersion === 1) fail("INVALID", "pinned module state requires typed parameter edits or an explicit migration");
     instance.state = a.state; instance.stateVersion = a.stateVersion;
   }),
+  "kick.click": define("Set or remove a resident WAV click layer on a Kick instance", object({
+    instanceId: id, enabled: bool,
+    settings: object({
+      sampleSha256: str("^[a-f0-9]{64}$", 64), start: num(0, 1), end: num(0, 1),
+      tune: num(-24, 24), level: num(-40, 6), highPass: num(10, 22000), lowPass: num(10, 22000),
+      attackMs: num(0, 1000), fadeMs: num(0, 1000),
+    }),
+  }), "instance", "instanceId", (p, { instanceId, enabled, settings }) => {
+    const instance = find(p.sources.map(s => s.instrument), instanceId), state = instance.state;
+    if (instance.kind !== "builtin" || instance.moduleId !== "studio.synth.kick" || !state || typeof state !== "object" || Array.isArray(state) || state.sdkVersion !== 1) fail("INVALID", "A click layer requires a pinned Kick instance");
+    if (!enabled) { delete state.kickClick; return; }
+    if (settings.start >= settings.end || settings.highPass >= settings.lowPass) fail("INVALID", "Click trim and filter limits must be in ascending order");
+    if (!p.media.some(item => item.sha256 === settings.sampleSha256 && item.path === `media/${settings.sampleSha256}.wav` && item.availability === "available")) fail("MISSING", "Kick click media has not been collected");
+    state.kickClick = settings;
+  }),
   "kick.curves": define("Set both Kick curves and shared duration in one edit", object({
     instanceId: id, curves: object({ version: num(1, 1, true), durationMs: num(20, 3000),
       pitch: array(object({ time: num(0, 1), value: num(20, 12000), bend: num(-1, 1) }), 8),

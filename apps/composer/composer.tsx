@@ -12,6 +12,7 @@ import { createFaceBridge } from "../../../module-sdk/ui/create-bridge.ts";
 import { toNormalized, type EditorHost, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import "../../../module-sdk/ui/kit/kit.css";
 import { snapGrid } from "../../packages/engine/music/grid.ts";
+import type { KickClick } from "../../packages/engine/kick-click.ts";
 import { tickAtFrame } from "../../packages/engine/automation.ts";
 import { AutomationEditor } from "./AutomationEditor.tsx";
 import type { Project, Module, Note } from "../../packages/project/src/model.ts";
@@ -63,7 +64,7 @@ function ModuleEditor({ instance, definition, state, refresh, send, problem, ope
   const automationRef = useRef(openAutomation);
   automationRef.current = openAutomation;
   const adapter = useMemo(() => {
-    type Touch = { key: string; clipId: string; projectId: string; revision: number; values?: Record<string, number>; pending?: Promise<void>; error?: unknown };
+    type Touch = { key: string; clipId: string; projectId: string; revision: number; targets: string[]; values?: Record<string, number>; pending?: Promise<void>; error?: unknown };
     let touch: Touch | undefined;
     function pump(session: Touch) {
       if (session.pending) return session.pending;
@@ -86,11 +87,23 @@ function ModuleEditor({ instance, definition, state, refresh, send, problem, ope
         const tick = tickAtFrame(project.tempo, native.frame, project.end);
         const clip = project.placements.find(item => {
           const curve = project.automation.find(curve => curve.id === item.contentId);
-          return item.kind === "automation" && tick >= item.start && tick < item.start + item.duration && curve?.mode === "touch" && curve.targets.length === Object.keys(values).length && curve.targets.every(target => target.instanceId === id && Object.hasOwn(values, target.parameterId));
+          if (item.kind !== "automation" || tick < item.start || tick >= item.start + item.duration || curve?.mode !== "touch") return false;
+          const targets = curve.targets.map(target => target.parameterId);
+          if (!curve.targets.every(target => target.instanceId === id && Object.hasOwn(values, target.parameterId))) return false;
+          // Pro EQ reserves Q in a two-axis drag because the gesture can become a pinch.
+          const extra = definition.id === "studio.synth.proeq" && targets.length === 2
+            ? targets.find(parameter => /^b[1-8]_freq$/.test(parameter))?.replace("_freq", "_q") : undefined;
+          return Object.keys(values).every(parameter => targets.includes(parameter) || parameter === extra);
         });
         if (!clip && !touch) return;
-        touch ??= { key: crypto.randomUUID(), clipId: clip!.id, projectId: project.id, revision: project.revision };
-        if (!touch.error) { touch.values = values; void pump(touch); }
+        if (!touch) {
+          const targets = project.automation.find(item => item.id === clip!.contentId)!.targets.map(item => item.parameterId);
+          touch = { key: crypto.randomUUID(), clipId: clip!.id, projectId: project.id, revision: project.revision, targets };
+        }
+        if (!touch.error) {
+          touch.values = Object.fromEntries(touch.targets.map(parameter => [parameter, values[parameter]]));
+          void pump(touch);
+        }
       },
       clearPreview() {
         const session = touch; touch = undefined;
@@ -103,7 +116,9 @@ function ModuleEditor({ instance, definition, state, refresh, send, problem, ope
         if (session) {
           await session.pending;
           if (session.error) throw session.error;
-          await api("touch", { action: "commit", key: session.key });
+          const base = host.read(edit.instanceId, edit.pin).base;
+          const additional = Object.entries(edit.values).filter(([id, value]) => !session.targets.includes(id) && value !== base[id]).map(([parameterId, value]) => ({ parameterId, value }));
+          await api("touch", { action: "commit", key: session.key, additional });
           touch = undefined;
           await refresh();
           return;
@@ -143,7 +158,7 @@ function Composer({ initial }: { initial: State }) {
   const [automationId, setAutomation] = useState("");
   const [menu, setMenu] = useState<Menu | null>(null);
   const [sampleMode, setSampleMode] = useState("hit");
-  const sampleFile = useRef<HTMLInputElement>(null), kickPresetFile = useRef<HTMLInputElement>(null);
+  const sampleFile = useRef<HTMLInputElement>(null), kickPresetFile = useRef<HTMLInputElement>(null), kickClickFile = useRef<HTMLInputElement>(null);
   const file = useRef<HTMLInputElement>(null), relink = useRef<HTMLInputElement>(null), roll = useRef<HTMLDivElement>(null);
   stateRef.current = state;
   async function refresh() {
@@ -241,6 +256,13 @@ function Composer({ initial }: { initial: State }) {
     const result = await response.json();
     if (!response.ok) throw new Error(result.message);
     await refresh(); resetSelection(); setNotice("Project opened.");
+  }
+  async function loadKickClick(file: File, instanceId: string) {
+    const query = new URLSearchParams({ instanceId, revision: String(stateRef.current.project.revision), name: file.name });
+    const response = await fetch(`/api/kick-click?${query}`, { method: "POST", body: file });
+    if (!response.ok) throw new Error((await response.json()).message);
+    await refresh();
+    setNotice("Kick click loaded.");
   }
   function downloadBlob(blob: Blob, name: string) {
     const url = URL.createObjectURL(blob);
@@ -396,6 +418,18 @@ function Composer({ initial }: { initial: State }) {
             downloadBlob(new Blob([await kickAudition(editor.id, false, curves)], { type: "audio/wav" }), "Fractal-Kick.wav");
           })}>Export Kick WAV</button>
         </div>
+        {state.samples && <section className="kick-curve-editor" aria-label="Kick sample click">
+          <div className="composer-actions">
+            <button disabled={busy} onClick={() => kickClickFile.current?.click()}>Load click WAV</button>
+            <input ref={kickClickFile} type="file" accept=".wav,audio/wav" aria-label="Kick click WAV file" hidden onChange={event => {
+              const sample = event.currentTarget.files?.[0]; event.currentTarget.value = "";
+              if (sample) invoke(() => loadKickClick(sample, editor.id));
+            }}/>
+          </div>
+          {((editor.state as { kickClick?: KickClick }).kickClick) && <KickClickFields
+            settings={(editor.state as { kickClick: KickClick }).kickClick} busy={busy}
+            apply={(enabled, settings) => invoke(() => send([{ type: "kick.click", args: { instanceId: editor.id, enabled, settings } }], enabled ? "Edit Kick click" : "Remove Kick click"))}/>}
+        </section>}
       </>}
       {editor.moduleId === "studio.synth.samplesynth" ? <section className="composer-panel" aria-label="Resident Sample Synth">
         <h2>Sample Synth</h2><p>{p.sources.find(s => s.instrument.id === editor.id)?.name} · C4 at original pitch by default</p>
@@ -413,6 +447,32 @@ function Composer({ initial }: { initial: State }) {
     {menu && <CompositionMenu menu={menu} close={(restoreFocus = true) => { setMenu(null); if (restoreFocus) menu.anchor.focus(); }} />}
     <footer className="bottom-status"><span role="status">{state.warning || notice}</span><span>Native 48 kHz</span></footer>
   </div>;
+}
+const clickFields = [
+  { key: "start", label: "Trim start %", min: 0, max: 100, step: .1, scale: 100 },
+  { key: "end", label: "Trim end %", min: 0, max: 100, step: .1, scale: 100 },
+  { key: "tune", label: "Pitch semitones", min: -24, max: 24, step: .01, scale: 1 },
+  { key: "level", label: "Click gain dB", min: -40, max: 6, step: .1, scale: 1 },
+  { key: "highPass", label: "High-pass Hz", min: 10, max: 22000, step: 1, scale: 1 },
+  { key: "lowPass", label: "Low-pass Hz", min: 10, max: 22000, step: 1, scale: 1 },
+  { key: "attackMs", label: "Attack ms", min: 0, max: 1000, step: .1, scale: 1 },
+  { key: "fadeMs", label: "Fade out ms", min: 0, max: 1000, step: .1, scale: 1 },
+] as const;
+
+function KickClickFields({ settings, busy, apply }: { settings: KickClick; busy: boolean; apply: (enabled: boolean, settings: KickClick) => void }) {
+  return <form key={JSON.stringify(settings)} className="composer-actions" onSubmit={event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const next = { ...settings };
+    for (const field of clickFields) next[field.key] = Number(data.get(field.key)) / field.scale;
+    apply(true, next);
+  }}>
+    {clickFields.map(field => <label key={field.key}>{field.label}
+      <input type="number" name={field.key} min={field.min} max={field.max} step={field.step} defaultValue={settings[field.key] * field.scale} required />
+    </label>)}
+    <button disabled={busy}>Apply click settings</button>
+    <button type="button" disabled={busy} onClick={() => apply(false, settings)}>Remove click WAV</button>
+  </form>;
 }
 function NoteFields({ note, disabled, commit, remove }: { note: Note; disabled: boolean; commit: (note: Note) => void; remove: () => void }) {
   const [draft, setDraft] = useState(note);
