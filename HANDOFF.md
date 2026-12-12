@@ -1,7 +1,7 @@
-# Consolidated roadmap milestone 1 — Assets Browser and Mixer menus
+# Consolidated roadmap — Assets Browser, Mixer menus and audio import
 
-[Port 5244](http://127.0.0.1:5244) runs both changes against a separate copy
-of the earlier composition session. The registered Codex session still points
+[Port 5248](http://127.0.0.1:5248) runs Assets, Mixer and WAV/AIFF/MP3 import
+with explicit Trim or Extend. Port 5244 retains the earlier preview. The registered Codex session still points
 to its original preview. See the [browser and Mixer guide](docs/assets-browser.md)
 and the [remaining roadmap](../shared-context-and-memory/plans/consolidated-roadmap.md).
 
