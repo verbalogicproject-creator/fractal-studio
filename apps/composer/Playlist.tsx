@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from "react";
 import type { Command } from "../../packages/project/src/commands.ts";
 import type { Project } from "../../packages/project/src/model.ts";
 import { barAt, snapTick } from "../../packages/engine/musical-grid.ts";
+import { frameAtTick } from "../../packages/engine/automation.ts";
 import { beyondSlop } from "../../packages/engine/music/grid.ts";
 import { TimeMarks, automationPaths, curveColors, useTimeMarks, useWidth, type Placement, type TimeRange } from "./Timeline.tsx";
 
@@ -49,6 +50,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
   submit: (commands: Command[], label: string) => void; menu: Menu; playTick: number; playing: boolean;
 }) {
   const [zoom, setZoom] = useState(1), [snap, setSnap] = useState(1), [draft, setDraft] = useState<Placement>();
+  const [sectionName, setSectionName] = useState("");
   const [ruler, rulerWidth] = useWidth<HTMLDivElement>();
   const drag = useRef<Drag>(null), rangeDrag = useRef<RangeDrag>(null), moved = useRef(false);
   const marks = useTimeMarks(project.meter, 0, project.end, rulerWidth);
@@ -69,6 +71,20 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
     const first = barAt(project.meter, Math.min(a, b, project.end - 1));
     const last = barAt(project.meter, Math.min(Math.max(a, b), project.end - 1));
     onRange({ start: first.start, end: Math.min(last.end, project.end) });
+  }
+
+  const { tempo, meter, sections, loop } = project;
+  const nextEnd = Array.from({ length: 8 }).reduce<number>(tick => barAt(meter, tick).end, project.end);
+  const canExtend = frameAtTick(tempo, nextEnd) <= 48000 * (30 * 60 - 6);
+  function updateTimeline(end: number, nextSections: Project["sections"], label: string) {
+    submit([{ type: "timeline.set", args: { tempo, meter, sections: nextSections, loop, end } }], label);
+  }
+  function addSection() {
+    const name = sectionName.trim();
+    if (!range || !name) return;
+    const section = { id: uid("section"), name, start: range.start, duration: range.end - range.start };
+    updateTimeline(project.end, [...sections, section].sort((a, b) => a.start - b.start), "Add section");
+    setSectionName("");
   }
 
   function nameOf(clip: Placement) {
@@ -114,8 +130,16 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
       </select></label>
       <button disabled={busy || !selected || selected.kind === "audio"} onClick={() => selected && unique(selected)}>Make unique</button>
       <button disabled={busy || !selected || selected.start + selected.duration * 2 > project.end} onClick={() => selected && repeat(selected)}>Repeat linked</button>
+      <button disabled={busy || !canExtend} onClick={() => updateTimeline(nextEnd, sections, "Extend arrangement")}>Add 8 bars</button>
       <span className="timeline-range-label">{range ? `Bars ${barAt(project.meter, range.start).number}–${barAt(project.meter, range.end - 1).number}` : "Drag ruler to select bars"}</span>
-      {range && <button onClick={() => onRange()}>Clear range</button>}
+      {range && <>
+        <button onClick={() => onRange()}>Clear range</button>
+        <form className="section-form" onSubmit={event => { event.preventDefault(); addSection(); }}>
+          <input aria-label="Section name" placeholder="Section name" maxLength={64} value={sectionName}
+            onChange={event => setSectionName(event.target.value)}/>
+          <button disabled={busy || !sectionName.trim()}>Add section</button>
+        </form>
+      </>}
     </div>
     <div className="timeline-scroll">
       <div className="arrangement-content" style={{ width: `${zoom * 100}%` }}>
@@ -147,6 +171,18 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
             {range && <div className="timeline-selection" style={{ left: position(range.start), width: position(range.end - range.start) }}/>}
           </div>
         </div>
+        {sections.length > 0 && <div className="arrangement-row arrangement-sections">
+          <div className="arrangement-lane-name">Sections</div>
+          <div className="arrangement-lane">
+            <TimeMarks marks={marks} start={0} end={project.end}/>
+            {sections.map(section => <button key={section.id} type="button" title={section.name}
+              className="arrangement-section" style={{ left: position(section.start), width: position(section.duration) }}
+              aria-pressed={range?.start === section.start && range.end === section.start + section.duration}
+              onClick={() => onRange({ start: section.start, end: section.start + section.duration })}
+              {...menu(section.name, [{ label: "Remove section", disabled: busy, run: () =>
+                updateTimeline(project.end, sections.filter(item => item.id !== section.id), "Remove section") }])}>{section.name}</button>)}
+          </div>
+        </div>}
         {lanePlacements.map(lane => <div className="arrangement-row" key={lane.id}>
           <div className="arrangement-lane-name" title={lane.name}>{lane.name}</div>
           <div className="arrangement-lane" style={{ minHeight: lane.rows * 64 }}>

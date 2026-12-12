@@ -134,3 +134,9 @@
 .routing-inserts { display:flex; gap:8px; list-style-position:inside; padding:0; flex-wrap:wrap; }
 .routing-inserts li { display:block; }
 .routing-inserts li button { margin-right:2px; }
+
+.section-form { display:flex; align-items:center; gap:5px; }
+.section-form input { width:115px; }
+.arrangement-sections .arrangement-lane { min-height:28px; }
+.arrangement-section { position:absolute; z-index:2; top:2px; height:23px; padding:0 7px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left; color:#c7e5e1; border:1px solid #537b78; background:#304745; }
+.arrangement-section[aria-pressed="true"] { background:#426561; border-color:#a5cdc4; }

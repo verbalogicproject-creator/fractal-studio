@@ -9,7 +9,7 @@ import { Face as KickFace } from "../../../instruments-plugins/kick/editor/index
 import { Face as PsyBassFace } from "../../../instruments-plugins/psybass/editor/index.tsx";
 import { Face as ProEqFace } from "../../../instruments-plugins/pro-eq/editor/index.tsx";
 import { createFaceBridge } from "../../../module-sdk/ui/create-bridge.ts";
-import { toNormalized, type EditorHost, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
+import { initialState, toNormalized, type EditorHost, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import "../../../module-sdk/ui/kit/kit.css";
 import { snapGrid } from "../../packages/engine/music/grid.ts";
 import type { KickClick } from "../../packages/engine/kick-click.ts";
@@ -26,6 +26,8 @@ import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
 
 type State = { kickCurves?: boolean; samples?: boolean; project: Project; definitions: ModuleDefinition[]; history: { undo: string[]; redo: string[] }; native: { playing: boolean; looping?: boolean; loopUnderruns?: number; frame: number; callbacks: number; overBudget?: number; clippedSamples?: number }; warning: string; saved: boolean; context: { recent: { sequence: number; controlId: string; status: string }[] } };
+const rackInstruments = [{ id: "studio.synth.kick", name: "Kick" }, { id: "studio.synth.psybass", name: "Psy Bass" }];
+
 type MenuAction = { label: string; run: () => void; disabled?: boolean };
 type Menu = { x: number; y: number; title: string; actions: MenuAction[]; anchor: HTMLElement };
 
@@ -224,7 +226,29 @@ function Composer({ initial }: { initial: State }) {
   }
   function toggleStep(sourceId: string, step: number) {
     if (!pattern) return; const existing = pattern.notes.find(n => n.sourceId === sourceId && n.start === step * 240);
-    invoke(() => send(existing ? [{ type: "note.remove", args: { noteId: existing.id } }] : [{ type: "note.add", args: { patternId: pattern.id, note: { id: uid("note"), sourceId, start: step * 240, duration: 220, pitch: sourceId === "kick" ? 36 : p.sources.find(s => s.id === sourceId)?.instrument.moduleId === "studio.synth.samplesynth" ? 60 : 31, velocity: .8 } } }], "Toggle step"));
+    const moduleId = p.sources.find(item => item.id === sourceId)?.instrument.moduleId;
+    const pitch = moduleId === "studio.synth.kick" ? 36 : moduleId === "studio.synth.samplesynth" ? 60 : 31;
+    invoke(() => send(existing ? [{ type: "note.remove", args: { noteId: existing.id } }] : [{ type: "note.add", args: { patternId: pattern.id, note: { id: uid("note"), sourceId, start: step * 240, duration: 220, pitch, velocity: .8 } } }], "Toggle step"));
+  }
+  async function addRackInstrument(moduleId: string) {
+    const definition = state.definitions.find(item => item.id === moduleId);
+    const label = rackInstruments.find(item => item.id === moduleId)?.name;
+    if (!definition || !label) return;
+    const used = new Set(p.sources.map(item => item.name));
+    let name = label, number = 2;
+    while (used.has(name)) name = `${label} ${number++}`;
+    const id = uid("source"), mixerId = uid("mix"), instanceId = uid("instrument");
+    const master = p.mixers.find(item => item.kind === "master")!;
+    await send([
+      { type: "mixer.add", args: { id: mixerId, name, kind: "channel", outputId: master.id, gain: .7, pan: 0,
+        mute: false, solo: false, sends: [], inserts: [] } },
+      { type: "source.add", args: { id, name, mixerId, instrument: { id: instanceId, kind: "builtin",
+        moduleId, version: definition.release, stateVersion: definition.stateVersion, state: initialState(definition), availability: "available" } } },
+      { type: "instance.parameters", args: { instanceId, values: moduleId === "studio.synth.kick"
+        ? [{ parameterId: "level", value: -12 }]
+        : [{ parameterId: "level", value: -18 }, { parameterId: "sync", value: 1 }] } },
+    ], `Add ${name}`, p.revision);
+    setSource(id); setNote(""); setEditor(instanceId);
   }
   function menuHandlers(title: string, actions: MenuAction[]) {
     return {
@@ -398,6 +422,14 @@ function Composer({ initial }: { initial: State }) {
           submit={(edits, label) => invoke(() => send(edits, label))} menu={menuHandlers} playTick={playTick ?? 0} playing={playTick !== undefined}/>
       </DesktopWindow>
       <DesktopWindow id="rack" onInteraction={observe} subtitle="Edits play through the native engine"><div className="composer-panel"><h2>{pattern?.name}</h2>
+        <div className="composer-actions">
+          <label>Add instrument <select aria-label="Add instrument" value="" disabled={busy}
+            onChange={event => { const id = event.target.value; invoke(() => addRackInstrument(id)); }}>
+            <option value="" disabled>Choose instrument</option>
+            {rackInstruments.filter(item => state.definitions.some(definition => definition.id === item.id))
+              .map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select></label>
+        </div>
         {state.samples && <div className="composer-actions"><button disabled={busy} onClick={() => sampleFile.current?.click()}>Add WAV instrument</button>
           <label>Play mode <select value={sampleMode} onChange={event => setSampleMode(event.target.value)}><option value="hit">One-shot</option><option value="gate">Follow note</option></select></label>
           <input ref={sampleFile} type="file" accept=".wav,audio/wav" hidden onChange={event => {

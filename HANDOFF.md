@@ -2,7 +2,14 @@
 
 The Linux mixer trial on port 5208 includes group buses, pre/post-fader sends,
 returns, solo/mute, Pro Filter and Delay. See the [mixer guide and limits](docs/a19-mixer-preview.md).
-Owner listening remains open. Next milestone is the longer arrangement.
+Owner listening remains open.
+
+The longer-arrangement source build adds eight-bar extension, named sections
+that recall a Playlist range, and a rack chooser for Kick and Psy Bass. The
+browser check grew the eight-bar demo to 16 bars, saved and reopened a named
+range, added an independent Kick, sequenced it and exported WAV. Port 5208
+continues to serve the mixer listening demo. Playlist audio clips and audio
+editing are the next part of the longer-arrangement milestone.
 
 ## A18 Linux composition trial
 
