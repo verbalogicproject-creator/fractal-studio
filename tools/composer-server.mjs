@@ -738,6 +738,8 @@ function composerTools() {
     ...(values.samples ? [
       tool("assets.list", "Browse or search the local Assets Browser. Pass an empty folder ID to browse its root.", assetBrowse,
         input => assetLibrary.list(input, current()), true),
+      tool("assets.analyse", "Estimate the tempo and key of the first 15 seconds of an asset. Does not change the project.",
+        object({ assetId: assetTarget.assetId }), ({ assetId }) => assetLibrary.analyse(assetId, current()), true),
       tool("assets.import_rack", "Collect a library sample and add it as a one-shot rack instrument.", assetRack, input => importLibraryAsset(input, false)),
       tool("assets.place", "Collect a library sample and place it in the Playlist. If fitRequired, retry with fit extend or trim.", assetPlaylist, input => importLibraryAsset(input, true)),
     ] : []),
@@ -926,6 +928,9 @@ async function handleAssets(request, response) {
       query: searchParams.get("query") ?? "", offset: Number(searchParams.get("offset") ?? 0),
       refresh: searchParams.get("refresh") === "1",
     }, project));
+  }
+  if (pathname === "/api/assets/analyse") {
+    return json(response, 200, await assetLibrary.analyse(searchParams.get("id"), project));
   }
   if (pathname !== "/api/assets/preview") return json(response, 404, { message: "Asset action unavailable" });
   previewController?.abort();

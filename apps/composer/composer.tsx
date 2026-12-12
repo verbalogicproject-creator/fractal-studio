@@ -392,6 +392,15 @@ function Composer({ initial }: { initial: State }) {
     desktop.open("playlist");
     setNotice(warning || "Audio placed in Playlist.");
   }
+  async function analyseAsset(assetId: string) {
+    setNotice("Analysing asset…");
+    try {
+      const result = await api(`assets/analyse?id=${encodeURIComponent(assetId)}`);
+      const tempo = result.tempo ? `${result.tempo.bpm} BPM (${Math.round(result.tempo.confidence * 100)}% confidence)` : "tempo unclear";
+      const key = result.tonality ? `${result.tonality.key} ${result.tonality.scale} estimate` : "key unclear";
+      setNotice(`${result.name} · ${tempo} · ${key} · first ${result.analysedSeconds.toFixed(1)} s`);
+    } catch (error) { setNotice(String(error)); }
+  }
   async function importAsset(assetId: string, playlist: boolean) {
     const start = selectionRange?.start ?? clip?.start ?? 0;
     const input = { assetId, projectId: p.id, expectedRevision: p.revision,
@@ -761,6 +770,7 @@ function Composer({ initial }: { initial: State }) {
       {state.samples && assetsOpen && <AssetsBrowser projectKey={p.id} revision={p.revision} width={assetsWidth}
         resize={next => setAssetsWidth(Math.min(420, Math.max(190, next)))} actions={item => menuHandlers(item.name, [
           { label: "Import to Channel Rack", disabled: busy, run: () => invoke(() => importAsset(item.id, false)) },
+          { label: "Analyse tempo and key", run: () => void analyseAsset(item.id) },
           { label: "Place in Playlist", disabled: busy || (selectionRange?.start ?? clip?.start ?? 0) >= p.end,
             run: () => invoke(() => importAsset(item.id, true)) },
         ])}/>}

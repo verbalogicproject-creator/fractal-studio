@@ -4,6 +4,7 @@ import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
+import { Worker } from "node:worker_threads";
 import { setImmediate } from "node:timers/promises";
 import { maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
 
@@ -27,6 +28,7 @@ const within = (root, path) => {
 };
 
 export function createAssetLibrary(root, collected) {
+  let analysisPending = false;
   let entries = new Map(), generation = 0, indexing = false, indexError = "", indexedRoot;
   const entry = (group, path, name, folder) => {
     const id = idFor(group, path);
@@ -150,7 +152,31 @@ export function createAssetLibrary(root, collected) {
       return { bytes, name: item.name.replace(/\.(?:wav|aiff?|mp3)$/i, "").trim().slice(0, 120) || "Sample" };
     } finally { await file.close(); }
   }
-  return { list, audio };
+  async function analyse(id, project) {
+    if (analysisPending) throw new Error("Another asset analysis is running.");
+    analysisPending = true;
+    try {
+      const { bytes, name } = await audio(id, project, true);
+      const input = Uint8Array.from(bytes);
+      const worker = new Worker(new URL("./asset-analysis-worker.mjs", import.meta.url), {
+        workerData: input, transferList: [input.buffer],
+      });
+      let timer;
+      try {
+        const analysis = await new Promise((done, fail) => {
+          timer = setTimeout(() => fail(new Error("Asset analysis timed out.")), 20_000);
+          worker.once("message", done);
+          worker.once("error", fail);
+          worker.once("exit", () => fail(new Error("Asset analysis stopped without a result.")));
+        });
+        return { name, ...analysis };
+      } finally {
+        clearTimeout(timer);
+        await worker.terminate();
+      }
+    } finally { analysisPending = false; }
+  }
+  return { list, audio, analyse };
 }
 
 async function decodePcm(source, format, preview, signal) {

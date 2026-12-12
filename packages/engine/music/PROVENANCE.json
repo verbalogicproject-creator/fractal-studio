@@ -15,5 +15,14 @@
     "licence": "LicenseRef-Creation-Studio-Original",
     "privateReuseAuthorized": true,
     "adaptation": "Inline existing960tick snapBeat to remove Studio dependency"
+  },
+  "assetAnalysis": {
+    "repository": "creation-studio",
+    "revision": "31cd166d86b2d12074a742e10f5876261d4158b1",
+    "sourcePath": "packages/analysis/src/dsp.ts",
+    "sha256": "0e1fab118655287fe96f15e1c33114d4238d46516376ce81e2ed8f8a18520c0e",
+    "licence": "LicenseRef-Creation-Studio-Original",
+    "privateReuseAuthorized": true,
+    "adaptation": "Retain dependency-free FFT, tempo and key estimation. Omit unused reference-band energy."
   }
 }
