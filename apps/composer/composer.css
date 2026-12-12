@@ -163,3 +163,22 @@
 .composer-quick-edit select { color:inherit; background:#171c1d; border:1px solid #54605d; padding:5px 7px; }
 .arrangement-lane:focus-visible { outline:1px solid #b3c3c1; outline-offset:-1px; }
 .arrangement-filler .arrangement-lane-name { align-items:flex-start; padding-top:7px; }
+
+.composer-app .desktop-shell.assets-open { grid-template-columns: min(var(--assets-width), 44vw) minmax(0,1fr); }
+.assets-browser { position:relative; grid-column:1; min-height:0; min-width:0; display:flex; flex-direction:column; gap:8px; padding:9px 10px 8px 8px; background:#192227; border-right:1px solid #43565a; }
+.assets-browser header,.assets-browser nav,.assets-browser footer,.asset-pages { display:flex; align-items:center; gap:5px; }
+.assets-browser header { justify-content:space-between; padding-inline:3px; }
+.assets-browser nav { flex-wrap:wrap; }
+.assets-browser button[aria-pressed="true"] { background:#2c4949; border-color:#6b9a91; }
+.assets-browser .asset-search { width:100%; min-width:0; padding:5px 7px; background:#10191d; color:#eee4cf; border:1px solid #465a5e; border-radius:3px; }
+.asset-list { min-height:0; flex:1; overflow:auto; }
+.asset-rows .asset-rows { margin-left:11px; padding-left:5px; border-left:1px solid #32474b; }
+.assets-browser .asset-row { display:flex; text-align:left; gap:7px; width:100%; padding:4px; background:transparent; border-color:transparent; }
+.assets-browser .asset-row:focus-visible,.assets-browser .asset-divider:focus-visible { outline:1px solid #a2cab9; outline-offset:-1px; }
+.asset-row span:first-child { color:#8db7ae; flex:none; }
+.asset-row span:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.asset-rows p,.asset-failure { margin:5px 4px; color:#c6d3d3; }
+.assets-browser footer input { width:60px; min-width:0; flex:1; accent-color:#8db7ae; }
+.asset-divider { position:absolute; z-index:1; top:0; bottom:0; right:-3px; width:7px; cursor:col-resize; touch-action:none; }
+.asset-divider:hover,.asset-divider:focus-visible { background:#587f75; }
+.composer-panel.asset-drop-target { background:#29423c; outline:2px dashed #9fc7b6; outline-offset:-3px; }

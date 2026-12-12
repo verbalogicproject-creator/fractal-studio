@@ -15,6 +15,7 @@ import { snapGrid } from "../../packages/engine/music/grid.ts";
 import type { KickClick } from "../../packages/engine/kick-click.ts";
 import { tickAtFrame } from "../../packages/engine/automation.ts";
 import { AutomationEditor, type CopiedAutomationValue } from "./AutomationEditor.tsx";
+import { AssetsBrowser, assetDragType } from "./AssetsBrowser.tsx";
 import { MixerPanel, moduleName } from "./Mixer.tsx";
 import { Face as DelayFace } from "../../../instruments-plugins/delay/editor/index.tsx";
 import { Face as ProFilterFace } from "../../../instruments-plugins/pro-filter/editor/index.tsx";
@@ -249,6 +250,9 @@ function Composer({ initial }: { initial: State }) {
   const [focusedMixer, setFocusedMixer] = useState("");
 
   const [sampleMode, setSampleMode] = useState("hit");
+  const [assetsOpen, setAssetsOpen] = useState(() => innerWidth > 900);
+  const [assetsWidth, setAssetsWidth] = useState(252);
+  const [assetDragOver, setAssetDragOver] = useState(false);
   const sampleFile = useRef<HTMLInputElement>(null), kickPresetFile = useRef<HTMLInputElement>(null), kickClickFile = useRef<HTMLInputElement>(null);
   const file = useRef<HTMLInputElement>(null), relink = useRef<HTMLInputElement>(null);
   stateRef.current = state;
@@ -374,6 +378,16 @@ function Composer({ initial }: { initial: State }) {
       await refresh();
       setNotice(end === undefined ? "Playing from Playlist position." : "Looping the Playlist range.");
     });
+  }
+  async function importAsset(assetId: string, playlist: boolean) {
+    const start = selectionRange?.start ?? clip?.start ?? 0;
+    const input = { assetId, projectId: p.id, expectedRevision: p.revision,
+      ...(playlist ? { start, fxChannel: 0 } : {}) };
+    const result = await api(playlist ? "assets/playlist" : "assets/rack", input);
+    await refresh();
+    if (playlist) { setPlaylistId(result.placementId); desktop.open("playlist"); }
+    else { setSource(result.sourceId); setNote(""); desktop.open("rack"); }
+    setNotice(result.warning || (playlist ? "Audio placed in Playlist." : "Sample imported to Channel Rack."));
   }
   async function importAudio(file: File, start: number, mixerId: string, laneId?: string) {
     const query = new URLSearchParams({ name: file.name.replace(/\.wav$/i, ""), start: String(start),
@@ -668,6 +682,7 @@ function Composer({ initial }: { initial: State }) {
   return <div className="app studio-app composer-app">
     <header className="topbar"><div className="brand"><span className="brand-mark">F</span><div><span className="wordmark">FRACTAL</span><span className="subtitle">NATIVE COMPOSITION PREVIEW</span></div></div><div className="project-heading"><strong>{p.name}</strong><small>{state.saved ? "Saved" : "In memory"} · revision {p.revision}</small></div><div className="transport"><button disabled={busy} onClick={() => invoke(async () => { await api("transport", { action: "play" }); await refresh(); setNotice(p.loop.enabled ? "Playing the saved Playlist loop." : "Playing native project audio. Structural edits pause; module parameter commits deliver live."); })}>▶ Play song</button><button disabled={busy || !state.native.playing} onClick={() => invoke(async () => { await api("transport", { action: "stop" }); await refresh(); })}>■ Stop</button><output>{(state.native.frame / 48000).toFixed(1)} s</output><span>{p.tempo[0].bpm} BPM</span></div></header>
     <nav className="workspace-toolbar" aria-label="Workspace editors">
+      {state.samples && <button type="button" aria-expanded={assetsOpen} onClick={() => setAssetsOpen(!assetsOpen)}>Assets</button>}
       {EDITORS.map(item => <button key={item.id} onClick={() => desktop.open(item.id)}>{item.name}</button>)}
       <span className="toolbar-spacer"/>
       <button disabled={busy || !state.history.undo.length} onClick={() => invoke(() => history("undo"))}>Undo</button>
@@ -715,7 +730,15 @@ function Composer({ initial }: { initial: State }) {
       <button type="button" disabled={busy || !Number.isInteger(startBar) || !Number.isInteger(lastBar) || startBar < 1 || lastBar < startBar || (startBar - 1) * 3840 >= p.end} onClick={() => invoke(async () => { await api("transport", { action: "loop", tick: (startBar - 1) * 3840, end: Math.min(lastBar * 3840, p.end) }); await refresh(); setNotice("Looping the selected bars."); })}>Loop range</button>
       <button disabled={busy}>Export range</button>
     </form>}
-    <div className="desktop-shell browser-hidden"><main className="desktop-canvas" ref={desktop.canvas} aria-label="Fractal composition desktop">
+    <div className={`desktop-shell ${state.samples && assetsOpen ? "assets-open" : "browser-hidden"}`}
+      style={{ "--assets-width": `${assetsWidth}px` } as React.CSSProperties}>
+      {state.samples && assetsOpen && <AssetsBrowser projectKey={p.id} revision={p.revision} width={assetsWidth}
+        resize={next => setAssetsWidth(Math.min(420, Math.max(190, next)))} actions={item => menuHandlers(item.name, [
+          { label: "Import to Channel Rack", disabled: busy, run: () => invoke(() => importAsset(item.id, false)) },
+          { label: "Place in Playlist", disabled: busy || (selectionRange?.start ?? clip?.start ?? 0) >= p.end,
+            run: () => invoke(() => importAsset(item.id, true)) },
+        ])}/>}
+      <main className="desktop-canvas" ref={desktop.canvas} aria-label="Fractal composition desktop">
       <DesktopWindow id="playlist" onInteraction={observe} subtitle="Arrangement">
         <Playlist project={p} chosenId={p.placements.some(item => item.id === playlistId) ? playlistId : clip?.id}
           range={selectionRange} onRange={range => {
@@ -728,7 +751,18 @@ function Composer({ initial }: { initial: State }) {
           stretchAvailable={state.stretch} importAudio={state.samples ? (file, start, mixerId, laneId) => invoke(() => importAudio(file, start, mixerId, laneId)) : undefined}
           submit={(edits, label, placementId) => invoke(() => submitPlaylist(edits, label, placementId))} menu={menuHandlers} playTick={playTick ?? 0} playing={playTick !== undefined}/>
       </DesktopWindow>
-      <DesktopWindow id="rack" onInteraction={observe} subtitle="Edits play through the native engine"><div className="composer-panel"><h2>{pattern?.name}</h2>
+      <DesktopWindow id="rack" onInteraction={observe} subtitle="Edits play through the native engine"><div className={`composer-panel ${assetDragOver ? "asset-drop-target" : ""}`}
+        onDragOver={event => {
+          if (!state.samples || busy || !event.dataTransfer.types.includes(assetDragType)) return;
+          event.preventDefault(); event.dataTransfer.dropEffect = "copy"; setAssetDragOver(true);
+        }}
+        onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setAssetDragOver(false); }}
+        onDrop={event => {
+          setAssetDragOver(false);
+          const assetId = event.dataTransfer.getData(assetDragType);
+          if (!state.samples || busy || !assetId) return;
+          event.preventDefault(); invoke(() => importAsset(assetId, false));
+        }}><h2>{pattern?.name}</h2>
         <div className="composer-actions">
           <label>Add instrument <select aria-label="Add instrument" value="" disabled={busy}
             onChange={event => { const id = event.target.value; invoke(() => addRackInstrument(id)); }}>

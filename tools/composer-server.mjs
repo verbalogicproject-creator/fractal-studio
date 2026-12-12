@@ -7,6 +7,7 @@ import { resolve, basename } from "node:path";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { validateKickCurves, curveUsesControl } from "../../instruments-plugins/kick/curve-state.ts";
 import { createInterface } from "node:readline";
 import { randomUUID, createHash } from "node:crypto";
@@ -15,19 +16,20 @@ import { createStarter } from "../packages/engine/starter.ts";
 import { defaultKickClick, prepareKickClicks } from "../packages/engine/kick-click.ts";
 import { automationGrid, frameAtTick, replaceTouch, splitAutomationPoint, tickAtFrame } from "../packages/engine/automation.ts";
 import { barAt, meterSegments } from "../packages/engine/musical-grid.ts";
+import { createAssetLibrary } from "./composer-assets.mjs";
 import { createComposerMcp } from "./composer-mcp-bridge.ts";
 import { MAX_FRAME_BYTES } from "../packages/project/src/mcp.ts";
 import { clipStretch } from "../packages/project/src/model.ts";
 import { prepareStretch } from "../packages/engine/playlist-stretch.ts";
 import { compileProject, encodePlan, playlistWavKey } from "../packages/engine/compile-project.ts";
-import { Context, ProjectService, commands, errorData, parseEnvelope, actions, entitySchema, array, discoverCommands, mixerChannelNumbers, id, num, bool, str, object, choice, union, tick } from "../packages/project/src/index.ts";
+import { Context, ProjectService, commands, errorData, parseEnvelope, actions, entitySchema, array, discoverCommands, mixerChannelNumbers, MAX_FX_CHANNEL, id, num, bool, str, object, choice, union, tick } from "../packages/project/src/index.ts";
 import { collectResidentWav, encodeNativeResident, loadResidentWav, writeNativeStream } from "../packages/engine/resident-wav-store.ts";
 import { encodeBundle, maxBundleBytes, missingSamples, openBundle } from "../packages/engine/composition-bundle.ts";
 import { maxPlaylistWavSeconds, maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
 import { encode, decode, loadProject, saveProject } from "../packages/project/src/persistence.ts";
 import { createModuleAuthority, initialState, toNormalized } from "../../module-sdk/src/index.ts";
 
-const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false }, "stretch-worklet": { type: "string" }, fm: { type: "boolean", default: false }, space3d: { type: "boolean", default: false }, mcp: { type: "boolean", default: false } } });
+const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, "library-root": { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false }, "stretch-worklet": { type: "string" }, fm: { type: "boolean", default: false }, space3d: { type: "boolean", default: false }, mcp: { type: "boolean", default: false } } });
 if (!values.binary || !values.assets || !values.data) throw new Error("Supply --binary --assets --data; optional --port --backend");
 const port = Number(values.port); if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid port");
 const origin = `http://127.0.0.1:${port}`, data = resolve(values.data), assets = resolve(values.assets);
@@ -112,6 +114,8 @@ class Native {
 }
 async function getNative() { native ??= new Native(); await native.ready; return native; }
 const residentDirectory = resolve(data, "media");
+const assetLibrary = createAssetLibrary(resolve(values["library-root"] ?? fileURLToPath(new URL("../../assets", import.meta.url))), residentDirectory);
+let previewController;
 async function withPreparedProject(project, work) {
   const load = async (hash, seconds = 30) => {
     const media = project.media.find(item => item.sha256 === hash && item.path === `media/${hash}.wav`);
@@ -431,6 +435,48 @@ function setWorkspace(input, actor) {
   return result;
 }
 
+async function importRackSample(bytes, { name, revision, mode, numberFx = false }) {
+  const project = app.snapshot();
+  if (!name || !Number.isSafeInteger(revision) || revision !== project.revision) throw new Error("Project changed before sample import");
+  const master = project.mixers.find(item => item.kind === "master");
+  const used = new Set(mixerChannelNumbers(project.mixers).values());
+  const fxChannel = numberFx ? Array.from({ length: MAX_FX_CHANNEL }, (_, i) => i + 1).find(number => !used.has(number)) : undefined;
+  if (numberFx && fxChannel === undefined) throw new Error("All 63 numbered FX strips are in use.");
+  const { filename, sample } = await collectResidentWav(residentDirectory, bytes, prepared => {
+    if (prepared.frames < 2 || prepared.frames * prepared.channels.length > 3 * 1024 * 1024) throw new Error("WAV exceeds the native sample bounds");
+  });
+  const mediaPath = `media/${filename}`, definition = definitions.find(d => d.id === "studio.synth.samplesynth");
+  const key = randomUUID(), sourceId = `sample-${key}`, mixerId = `mix-${key}`;
+  const state = { ...initialState(definition), sampleSha256: sample.sha256 };
+  state.params.one_shot = mode === "hit" ? 1 : 0;
+  const edits = [
+    { type: "mixer.add", args: { id: mixerId, name, kind: "channel", outputId: master.id, gain: .6, pan: 0, mute: false, solo: false, inserts: [], sends: [], ...(fxChannel === undefined ? {} : { fxChannel }) } },
+    { type: "source.add", args: { id: sourceId, name, mixerId, instrument: { id: `dsp-${key}`, kind: "builtin", moduleId: definition.id, version: definition.release, stateVersion: definition.stateVersion, state, availability: "available" } } },
+  ];
+  if (!project.media.some(item => item.path === mediaPath)) edits.unshift({ type: "media.add", args: { id: `media-${sample.sha256}`, path: mediaPath, sha256: sample.sha256, availability: "available", licence: "user-supplied", provenance: name } });
+  await releaseTouch();
+  if (native && !native.dead) { nativeStatus = await native.send("pause"); preparedRevision = -1; }
+  const receipt = await app.execute({ projectId: project.id, expectedRevision: revision, key: `sample-${key}`, label: "Load WAV instrument", operation: "edit", commands: edits });
+  try { await persist(); } catch (error) { warning = `Sample kept in memory; save failed: ${error.message}`; }
+  return { ...receipt, sourceId, warning };
+}
+
+async function importLibraryAsset(input, playlist) {
+  const project = app.snapshot();
+  if (input.projectId !== project.id || input.expectedRevision !== project.revision) throw new Error("Project changed before asset import");
+  const { bytes, name } = await assetLibrary.audio(input.assetId, project);
+  if (!playlist) return importRackSample(bytes, { name, revision: input.expectedRevision, mode: "hit", numberFx: true });
+  const numbers = mixerChannelNumbers(project.mixers);
+  const mixerId = project.mixers.find(item => numbers.get(item.id) === input.fxChannel)?.id;
+  return importPlaylistWav(bytes, { name, projectId: input.projectId, revision: input.expectedRevision, start: input.start, mixerId, laneId: input.laneId });
+}
+
+const assetTarget = { projectId: id, expectedRevision: num(0, Number.MAX_SAFE_INTEGER, true), assetId: str("^[a-f0-9]{64}$", 64) };
+const assetRack = object(assetTarget);
+const assetClip = { ...assetTarget, start: tick, fxChannel: num(0, MAX_FX_CHANNEL, true) };
+const assetPlaylist = union(object({ ...assetClip, laneId: id }), object(assetClip));
+const assetBrowse = object({ group: choice("library", "project", "generated"), folder: str(undefined, 64), query: str(undefined, 200), offset: num(0, 1_000_000, true) });
+
 async function importPlaylistWav(bytes, { projectId, revision, start, mixerId, name, laneId }) {
   const project = app.snapshot();
   if (!name || projectId !== project.id || revision !== project.revision || !Number.isSafeInteger(start) || start < 0 || start >= project.end ||
@@ -655,6 +701,12 @@ function composerTools() {
       await writeFile(path, await encodeBundle(app, residentDirectory), { flag: "wx", mode: 0o600 });
       return { path, projectId: project.id, revision: project.revision };
     }),
+    ...(values.samples ? [
+      tool("assets.list", "Browse or search the local Assets Browser. Pass an empty folder ID to browse its root.", assetBrowse,
+        input => assetLibrary.list(input, current()), true),
+      tool("assets.import_rack", "Collect a library sample and add it as a one-shot rack instrument.", assetRack, input => importLibraryAsset(input, false)),
+      tool("assets.place", "Collect a library sample and place it in the Playlist.", assetPlaylist, input => importLibraryAsset(input, true)),
+    ] : []),
     ...(values.samples ? [tool("media.import", "Import a WAV from the project media-inbox at a Playlist tick on a numbered FX strip. Supply a lane ID to use an existing track.",
       union(object({ ...mediaImport, laneId: id }), object(mediaImport)), async input => {
         const { file, fxChannel, start, projectId, expectedRevision, laneId } = input;
@@ -705,6 +757,11 @@ async function handle(request, response) {
   }
   if (request.method === "POST") {
     const url = new URL(request.url, origin);
+    if (values.samples && (url.pathname === "/api/assets/rack" || url.pathname === "/api/assets/playlist")) {
+      const playlist = url.pathname.endsWith("playlist");
+      const input = JSON.parse((await readBody(request, 4096)).toString("utf8"));
+      return json(response, 200, await importLibraryAsset((playlist ? assetPlaylist : assetRack).parse(input), playlist));
+    }
     if (url.pathname === "/api/audio-clip" && values.samples) {
       const bytes = await readBody(request, maxResidentWavBytes);
       const input = {
@@ -735,26 +792,8 @@ async function handle(request, response) {
     if (url.pathname === "/api/sample" && values.samples) {
       const name = (url.searchParams.get("name") || "Sample").trim().slice(0, 120);
       const revision = Number(url.searchParams.get("revision"));
-      const project = app.snapshot();
-      if (!name || !Number.isSafeInteger(revision) || revision !== project.revision) throw new Error("Project changed before sample import");
       const bytes = await readBody(request, maxResidentWavBytes);
-      const { filename, sample } = await collectResidentWav(residentDirectory, bytes, prepared => {
-        if (prepared.frames < 2 || prepared.frames * prepared.channels.length > 3 * 1024 * 1024) throw new Error("WAV exceeds the native sample bounds");
-      });
-      const mediaPath = `media/${filename}`, definition = definitions.find(d => d.id === "studio.synth.samplesynth");
-      const id = randomUUID(), sourceId = `sample-${id}`, mixerId = `mix-${id}`;
-      const state = { ...initialState(definition), sampleSha256: sample.sha256 };
-      state.params.one_shot = url.searchParams.get("mode") === "hit" ? 1 : 0;
-      const edits = [
-        { type: "mixer.add", args: { id: mixerId, name, kind: "channel", outputId: "master", gain: .6, pan: 0, mute: false, solo: false, inserts: [], sends: [] } },
-        { type: "source.add", args: { id: sourceId, name, mixerId, instrument: { id: `dsp-${id}`, kind: "builtin", moduleId: definition.id, version: definition.release, stateVersion: definition.stateVersion, state, availability: "available" } } },
-      ];
-      if (!project.media.some(item => item.path === mediaPath)) edits.unshift({ type: "media.add", args: { id: `media-${sample.sha256}`, path: mediaPath, sha256: sample.sha256, availability: "available", licence: "user-supplied", provenance: name } });
-      await releaseTouch();
-      if (native && !native.dead) { nativeStatus = await native.send("pause"); preparedRevision = -1; }
-      const receipt = await app.execute({ projectId: project.id, expectedRevision: revision, key: `sample-${id}`, label: "Load WAV instrument", operation: "edit", commands: edits });
-      try { await persist(); } catch (error) { warning = `Sample kept in memory; save failed: ${error.message}`; }
-      return json(response, 200, { ...receipt, sourceId, warning });
+      return json(response, 200, await importRackSample(bytes, { name, revision, mode: url.searchParams.get("mode") }));
     }
     if (request.url === "/api/relink") {
       const project = app.snapshot();
@@ -830,7 +869,45 @@ async function handle(request, response) {
   if (request.method === "GET" && Object.hasOwn(files, request.url)) { const [file, mime] = files[request.url]; response.writeHead(200, { "Content-Type": mime }); return response.end(await readFile(resolve(assets, file))); }
   json(response, 404, { message: "Not found" });
 }
-const server = createServer((request, response) => { queue = queue.then(() => handle(request, response)).catch(error => { if (!response.headersSent) json(response, 400, (error?.code ? errorData(error) : { message: error instanceof Error ? error.message : "Operation failed" })); else response.end(); }); });
+function requestError(error, response) {
+  if (response.destroyed) return;
+  if (!response.headersSent) json(response, 400, (error?.code ? errorData(error) : { message: error instanceof Error ? error.message : "Operation failed" }));
+  else response.end();
+}
+
+async function handleAssets(request, response) {
+  if (request.headers.host !== `127.0.0.1:${port}` ||
+      (request.headers["sec-fetch-site"] && request.headers["sec-fetch-site"] !== "same-origin")) {
+    return json(response, 403, { message: "Same-origin loopback request required" });
+  }
+  const { pathname, searchParams } = new URL(request.url, origin);
+  const project = app.snapshot();
+  if (pathname === "/api/assets/list") {
+    return json(response, 200, await assetLibrary.list({
+      group: searchParams.get("group") ?? "library", folder: searchParams.get("folder") ?? "",
+      query: searchParams.get("query") ?? "", offset: Number(searchParams.get("offset") ?? 0),
+      refresh: searchParams.get("refresh") === "1",
+    }, project));
+  }
+  if (pathname !== "/api/assets/preview") return json(response, 404, { message: "Asset action unavailable" });
+  previewController?.abort();
+  const controller = new AbortController();
+  previewController = controller;
+  response.on("close", () => controller.abort());
+  try {
+    const { bytes } = await assetLibrary.audio(searchParams.get("id"), project, true, controller.signal);
+    if (controller.signal.aborted) return response.end();
+    response.writeHead(200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
+    response.end(bytes);
+  } finally { if (previewController === controller) previewController = undefined; }
+}
+const server = createServer((request, response) => {
+  if (values.samples && request.method === "GET" && request.url.startsWith("/api/assets/")) {
+    void handleAssets(request, response).catch(error => requestError(error, response));
+    return;
+  }
+  queue = queue.then(() => handle(request, response)).catch(error => requestError(error, response));
+});
 if (values.mcp) {
   bridge = createComposerMcp(data, origin, service, {
     execute: (envelope, preview) => executeCommand(envelope, preview, false),
