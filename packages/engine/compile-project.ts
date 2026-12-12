@@ -3,6 +3,7 @@
 import { validateProject, PPQ, type Project } from "../project/src/model.ts";
 import { instancePin, validateBase, fromNormalized, type Catalogue, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import { curveControls, curveModuleId, curveUsesControl } from "../../../instruments-plugins/kick/curve-state.ts";
+import { automationGrid, curveValue, frameAtTick } from "./automation.ts";
 import { eventsInWindow, type Timeline } from "./music/schedule.ts";
 
 export interface PreparedPlan {
@@ -20,14 +21,7 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
   require(!p.connections.length && !p.mixers.some(m => m.sends.length || m.solo), "Cables/sends/solo delivery is not implemented yet");
   require(!p.placements.some(c => c.kind === "audio"), "Audio-clip delivery is not implemented yet");
   require(p.sources.length + p.mixers.reduce((n, m) => n + m.inserts.length, 0) <= 64 && p.mixers.length <= 32, "Graph exceeds prototype bounds");
-  const frameAt = (tick: number) => {
-    let seconds = 0;
-    for (let i = 0; i < p.tempo.length && p.tempo[i].tick < tick; i++) {
-      const begin = p.tempo[i], end = Math.min(tick, p.tempo[i + 1]?.tick ?? tick);
-      seconds += (end - begin.tick) / PPQ * 60 / begin.bpm;
-    }
-    return Math.round(seconds * 48000);
-  };
+  const frameAt = (tick: number) => frameAtTick(p.tempo, tick);
   const endFrame = frameAt(p.end), frames = endFrame + Math.max(1, Math.round(tailSeconds * 48000));
   require(frames <= 48000 * 60 * 30, "Song exceeds prototype duration bound");
   // Stable topological order of mixer outputs. App validation already rejects
@@ -98,23 +92,26 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
       param("gate", 1);
     }
   }
-  for (const clip of p.placements.filter(c => c.kind === "automation")) {
+  const automation = p.placements.filter(c => c.kind === "automation").sort((a, b) => a.start - b.start);
+  for (const clip of automation) {
     const content = p.automation.find(a => a.id === clip.contentId)!;
-    // Linear normalized interpolation on an explicit4-tick control grid.
-    // Touch live takeover is integrated later; stored Read/Touch both play curves.
+    // Read and Touch render the same stored normalized curves.
     for (let axis = 0; axis < content.targets.length; axis++) {
       const target = content.targets[axis], instance = instanceIndices.get(target.instanceId)!;
       const spec = definitions.get(target.instanceId)?.parameters.find(p => p.id === target.parameterId);
       if (curveInstances.has(target.instanceId) && !curveUsesControl(target.parameterId)) continue;
       require(spec?.automation && spec.owner !== "host", "Automation target unavailable");
       const points = content.points; if (!points.length) continue;
-      for (let tick = 0; tick < clip.duration; tick += 4) {
-        const local = clip.offset + tick;
-        let index = points.findIndex(point => point.tick >= local); if (index < 0) index = points.length - 1;
-        const b = points[index], a = points[Math.max(0, index - 1)], f = b.tick === a.tick ? 0 : Math.max(0, Math.min(1, (local - a.tick) / (b.tick - a.tick)));
-        events.push({ frame: frameAt(clip.start + tick), instance, voice: -1, parameter: target.parameterId, value: fromNormalized(spec, a.values[axis] + (b.values[axis] - a.values[axis]) * f) });
-        require(events.length <= 200000, "Prepared automation event bound exceeded");
+      require(events.length + Math.ceil(clip.duration / automationGrid) + 1 <= 200000, "Prepared automation event bound exceeded");
+      const ticks = new Set(points.filter(point => point.tick > clip.offset && point.tick < clip.offset + clip.duration).map(point => point.tick - clip.offset));
+      for (let tick = 0; tick < clip.duration; tick += automationGrid) ticks.add(tick);
+      require(events.length + ticks.size + 1 <= 200000, "Prepared automation event bound exceeded");
+      for (const tick of [...ticks].sort((a, b) => a - b)) {
+        const value = fromNormalized(spec, curveValue(points, clip.offset + tick, [])[axis]);
+        events.push({ frame: frameAt(clip.start + tick), instance, voice: -1, parameter: target.parameterId, value });
       }
+      const base = (all[instance].module.state as { params: Record<string, number> }).params[target.parameterId];
+      events.push({ frame: frameAt(clip.start + clip.duration), instance, voice: -1, parameter: target.parameterId, value: base });
     }
   }
   events.sort((a, b) => a.frame - b.frame);

@@ -21,7 +21,8 @@ public:
   Graph& operator=(const Graph&) = delete;
   void process(float* stereo, std::uint32_t frames) noexcept FRACTAL_REALTIME;
   // One producer; validates/resolves the whole batch off-thread, publishes once.
-  bool enqueue(const std::string& instance, const std::vector<std::pair<std::string,float>>& parameters);
+  enum class Delivery { parameter, touch, release };
+  bool enqueue(const std::string& instance, const std::vector<std::pair<std::string,float>>& parameters, Delivery delivery = Delivery::parameter);
   std::uint64_t position() const noexcept;
   std::uint64_t nonfinite() const noexcept;
 };

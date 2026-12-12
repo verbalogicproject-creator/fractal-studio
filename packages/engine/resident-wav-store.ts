@@ -9,7 +9,7 @@ function filename(sha256: string) {
 }
 
 /** Read only an owned, content-addressed resident file. Recheck bytes before use. */
-export async function loadResidentWav(directory: string, sha256: string) {
+export async function readResidentWav(directory: string, sha256: string) {
   const file = await open(join(directory, filename(sha256)), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const info = await file.stat();
@@ -22,8 +22,13 @@ export async function loadResidentWav(directory: string, sha256: string) {
       cursor += bytesRead;
     }
     if (cursor !== info.size) throw new Error("Resident sample changed while reading");
-    return prepareResidentWav(bytes.subarray(0, cursor), sha256);
+    const content = bytes.subarray(0, cursor);
+    return { bytes: content, sample: prepareResidentWav(content, sha256) };
   } finally { await file.close(); }
+}
+
+export async function loadResidentWav(directory: string, sha256: string) {
+  return (await readResidentWav(directory, sha256)).sample;
 }
 
 /** Collect WAV bytes without replacing an existing file, even on concurrent import. */

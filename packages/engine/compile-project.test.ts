@@ -49,3 +49,25 @@ test("overlapping voices remain separate and exhaustion fails before publication
   p.patterns[0].notes.push({ ...p.patterns[0].notes[0], id: "overflow" });
   assert.throws(() => compileProject(p, catalogue), /simultaneous voices/);
 });
+
+
+test("automation reaches exact points and restores base only after adjacent clips", async () => {
+  const { app, catalogue } = await fixture(), p = app.snapshot();
+  p.tempo = [{ tick: 0, bpm: 120 }];
+  const param = "cutoff";
+  const target = { instanceId: "bassDSP", parameterId: param };
+  p.automation = [
+    { id: "curveA", name: "First", length: 16, mode: "read", targets: [target], points: [{ tick: 0, values: [0] }, { tick: 7, values: [1] }] },
+    { id: "curveB", name: "Second", length: 16, mode: "touch", targets: [target], points: [{ tick: 0, values: [1] }] },
+  ];
+  p.placements.push(
+    { id: "curveClipB", laneId: "lane", kind: "automation", contentId: "curveB", start: 32, duration: 16, offset: 0 },
+    { id: "curveClipA", laneId: "lane", kind: "automation", contentId: "curveA", start: 16, duration: 16, offset: 0 },
+  );
+  const events = compileProject(p, catalogue).events.filter(event => event.parameter === param);
+  const first = events.find(event => event.frame === 23 * 25)!.value;
+  const base = events[0].value;
+  assert.notEqual(first, base);
+  assert.equal(events.filter(event => event.frame === 32 * 25).at(-1)!.value, first);
+  assert.equal(events.at(-1)!.value, base);
+});

@@ -1,5 +1,5 @@
 import { KickCurveEditor } from "../../../instruments-plugins/kick/editor/KickCurveEditor.tsx";
-import type { KickCurves } from "../../../instruments-plugins/kick/curve-state.ts";
+import { curveDefaults, validateKickCurves, type KickCurves } from "../../../instruments-plugins/kick/curve-state.ts";
 /// <reference path="../../../module-sdk/ui/css.d.ts" />
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -9,9 +9,11 @@ import { Face as KickFace } from "../../../instruments-plugins/kick/editor/index
 import { Face as PsyBassFace } from "../../../instruments-plugins/psybass/editor/index.tsx";
 import { Face as ProEqFace } from "../../../instruments-plugins/pro-eq/editor/index.tsx";
 import { createFaceBridge } from "../../../module-sdk/ui/create-bridge.ts";
-import type { EditorHost, ModuleDefinition } from "../../../module-sdk/src/index.ts";
+import { toNormalized, type EditorHost, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import "../../../module-sdk/ui/kit/kit.css";
 import { snapGrid } from "../../packages/engine/music/grid.ts";
+import { tickAtFrame } from "../../packages/engine/automation.ts";
+import { AutomationEditor } from "./AutomationEditor.tsx";
 import type { Project, Module, Note } from "../../packages/project/src/model.ts";
 import type { Command } from "../../packages/project/src/commands.ts";
 import "./composer.css";
@@ -55,14 +57,74 @@ async function api(path: string, body?: unknown) {
   const result = await response.json(); if (!response.ok) throw new Error(result.message ?? "Request refused"); return result;
 }
 const pitchName = (pitch: number) => `${["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"][pitch % 12]}${Math.floor(pitch / 12) - 1}`;
-function ModuleEditor({ instance, definition, state, refresh, send, problem }: { instance: Module; definition: ModuleDefinition; state: React.RefObject<State>; refresh: () => Promise<void>; send: (commands: Command[], label: string, expected?: number, key?: string) => Promise<void>; problem: (message: string) => void }) {
+type OpenAutomation = (instance: Module, definition: ModuleDefinition, ids: string[]) => Promise<void>;
+
+function ModuleEditor({ instance, definition, state, refresh, send, problem, openAutomation }: { instance: Module; definition: ModuleDefinition; state: React.RefObject<State>; refresh: () => Promise<void>; send: (commands: Command[], label: string, expected?: number, key?: string) => Promise<void>; problem: (message: string) => void; openAutomation: OpenAutomation }) {
+  const automationRef = useRef(openAutomation);
+  automationRef.current = openAutomation;
   const adapter = useMemo(() => {
+    type Touch = { key: string; clipId: string; projectId: string; revision: number; values?: Record<string, number>; pending?: Promise<void>; error?: unknown };
+    let touch: Touch | undefined;
+    function pump(session: Touch) {
+      if (session.pending) return session.pending;
+      session.pending = (async () => {
+        while (session.values) {
+          const values = session.values;
+          session.values = undefined;
+          try {
+            await api("touch", { action: "update", key: session.key, clipId: session.clipId, projectId: session.projectId, revision: session.revision, instanceId: instance.id, values });
+          } catch (error) { session.error = error; session.values = undefined; break; }
+        }
+      })().finally(() => { session.pending = undefined; });
+      return session.pending;
+    }
     const host: EditorHost = {
       read(id) { const p = state.current.project, m = [...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)].find(m => m.id === id); if (!m) throw new Error("Module instance unavailable"); return { revision: p.revision, base: (m.state as { params: Record<string, number> }).params, applied: {} }; },
-      preview() {}, clearPreview() {},
-      async commit(edit) { await send([{ type: "instance.parameters", args: { instanceId: edit.instanceId, values: Object.entries(edit.values).map(([parameterId, value]) => ({ parameterId, value })) } }], "Module parameter gesture", edit.expectedRevision, edit.key); },
+      preview(id, values) {
+        const { project, native } = state.current;
+        if (!native.playing) return;
+        const tick = tickAtFrame(project.tempo, native.frame, project.end);
+        const clip = project.placements.find(item => {
+          const curve = project.automation.find(curve => curve.id === item.contentId);
+          return item.kind === "automation" && tick >= item.start && tick < item.start + item.duration && curve?.mode === "touch" && curve.targets.length === Object.keys(values).length && curve.targets.every(target => target.instanceId === id && Object.hasOwn(values, target.parameterId));
+        });
+        if (!clip && !touch) return;
+        touch ??= { key: crypto.randomUUID(), clipId: clip!.id, projectId: project.id, revision: project.revision };
+        if (!touch.error) { touch.values = values; void pump(touch); }
+      },
+      clearPreview() {
+        const session = touch; touch = undefined;
+        if (!session) return;
+        session.values = undefined;
+        void Promise.resolve(session.pending).then(() => api("touch", { action: "cancel", key: session.key })).catch(error => problem(String(error)));
+      },
+      async commit(edit) {
+        const session = touch;
+        if (session) {
+          await session.pending;
+          if (session.error) throw session.error;
+          await api("touch", { action: "commit", key: session.key });
+          touch = undefined;
+          await refresh();
+          return;
+        }
+        await send([{ type: "instance.parameters", args: { instanceId: edit.instanceId, values: Object.entries(edit.values).map(([parameterId, value]) => ({ parameterId, value })) } }], "Module parameter gesture", edit.expectedRevision, edit.key);
+      },
     };
-    return createFaceBridge(instance.id, definition, host, problem);
+    const adapter = createFaceBridge(instance.id, definition, host, problem);
+    const permitted = (id: string) => definition.parameters.some(spec => spec.id === id && spec.automation && spec.owner !== "host");
+    adapter.bridge.menu = {
+      items(id) {
+        const pair = definition.editor.xy.find(group => group.parameters.includes(id) && group.parameters.every(permitted));
+        return permitted(id) ? [{ id: "automation", label: "Create or open automation clip" }, ...(pair ? [{ id: pair.id, label: "Create or open paired XY automation" }] : [])] : [];
+      },
+      async run(id, action) {
+        const pair = definition.editor.xy.find(group => group.id === action && group.parameters.includes(id));
+        await automationRef.current(instance, definition, pair?.parameters ?? [id]);
+        return true;
+      },
+    };
+    return adapter;
   }, [instance.id, definition.id]);
   useEffect(() => () => adapter.close(), [adapter]);
   useEffect(() => adapter.refresh(), [state.current.project.revision]);
@@ -74,10 +136,15 @@ function Composer({ initial }: { initial: State }) {
   const [notice, setNotice] = useState("Native composition preview · press Play to hear the project."), [busy, setBusy] = useState(false);
   const [clipId, setClip] = useState(initial.project.placements.find(c => c.kind === "pattern")?.id ?? ""), [sourceId, setSource] = useState(initial.project.sources[1]?.id ?? initial.project.sources[0]?.id ?? "");
   const [noteId, setNote] = useState(""), [editorId, setEditor] = useState("");
+  const [filesOpen, setFilesOpen] = useState(false);
+  const [projectName, setProjectName] = useState("");
+  const [rangeOpen, setRangeOpen] = useState(false);
+  const [startBar, setStartBar] = useState(1), [lastBar, setLastBar] = useState(2);
+  const [automationId, setAutomation] = useState("");
   const [menu, setMenu] = useState<Menu | null>(null);
   const [sampleMode, setSampleMode] = useState("hit");
-  const sampleFile = useRef<HTMLInputElement>(null);
-  const file = useRef<HTMLInputElement>(null), roll = useRef<HTMLDivElement>(null);
+  const sampleFile = useRef<HTMLInputElement>(null), kickPresetFile = useRef<HTMLInputElement>(null);
+  const file = useRef<HTMLInputElement>(null), relink = useRef<HTMLInputElement>(null), roll = useRef<HTMLDivElement>(null);
   stateRef.current = state;
   async function refresh() {
     const next: State = await api("state");
@@ -137,10 +204,126 @@ function Composer({ initial }: { initial: State }) {
     return notes.filter(note => note.sourceId === bass?.id && note.start >= item.offset && note.start < item.offset + item.duration).map(note => item.start + note.start - item.offset);
   });
   const bassOnsetMs = p.tempo.length === 1 && bassOnsets.length ? Math.min(...bassOnsets) * 60000 / (960 * p.tempo[0].bpm) : undefined;
+  const automationClips = p.placements.filter(item => item.kind === "automation");
+  const automationClip = automationClips.find(item => item.id === automationId) ?? automationClips[0];
+  const automation = p.automation.find(item => item.id === automationClip?.contentId);
+  async function openAutomation(instance: Module, definition: ModuleDefinition, ids: string[]) {
+    const project = stateRef.current.project;
+    const current = [...project.sources.map(source => source.instrument), ...project.mixers.flatMap(m => m.inserts)].find(item => item.id === instance.id);
+    if (!current) throw new Error("Automation target is unavailable");
+    const exact = project.placements.find(item => {
+      const content = project.automation.find(curve => curve.id === item.contentId);
+      return item.kind === "automation" && content?.targets.length === ids.length && content.targets.every(target => target.instanceId === current.id && ids.includes(target.parameterId));
+    });
+    if (exact) {
+      setAutomation(exact.id); setEditor(""); desktop.open("automation"); return;
+    }
+    const values = ids.map(id => {
+      const spec = definition.parameters.find(item => item.id === id && item.automation && item.owner !== "host");
+      if (!spec) throw new Error("This parameter cannot be automated");
+      return toNormalized(spec, (current.state as { params: Record<string, number> }).params[id]);
+    });
+    const contentId = uid("automation"), placementId = uid("clip"), laneId = uid("lane");
+    const name = `${definition.id.split(".").at(-1)} · ${ids.map(id => definition.parameters.find(item => item.id === id)?.name).join(" / ")}`;
+    await send([
+      { type: "lane.add", args: { id: laneId, name } },
+      { type: "automation.add", args: { id: contentId, name, mode: "read", length: project.end, targets: ids.map(parameterId => ({ instanceId: current.id, parameterId })), points: [{ tick: 0, values }, { tick: project.end, values }] } },
+      { type: "placement.add", args: { id: placementId, kind: "automation", contentId, laneId, start: 0, duration: project.end, offset: 0 } },
+    ], "Create automation clip", project.revision);
+    setAutomation(placementId); setEditor(""); desktop.open("automation");
+  }
+  function resetSelection() {
+    setEditor(""); setNote(""); setClip(""); setAutomation(""); setSource(""); setFilesOpen(false);
+  }
+  async function openFile(selected: File) {
+    const url = selected.name.toLowerCase().endsWith(".fractal") ? "/api/open-bundle" : "/api/open";
+    const response = await fetch(url, { method: "POST", body: url.endsWith("bundle") ? selected : JSON.stringify({ archive: await selected.text() }) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message);
+    await refresh(); resetSelection(); setNotice("Project opened.");
+  }
+  function downloadBlob(blob: Blob, name: string) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+  async function kickAudition(instanceId: string, withBass: boolean, curves: KickCurves) {
+    const response = await fetch("/api/kick-audition", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ instanceId, withBass, curves }) });
+    if (!response.ok) throw new Error((await response.json()).message ?? "Native Kick audition failed");
+    return response.arrayBuffer();
+  }
+  async function loadKickPreset(file: File, instance: Module, definition: ModuleDefinition) {
+    if (file.size > 65536) throw new Error("Kick preset exceeds the size limit");
+    const preset = JSON.parse(await file.text());
+    if (preset?.kind !== "fractal-kick-preset" || preset.version !== 1 || !preset.params || typeof preset.params !== "object") throw new Error("Invalid Kick preset");
+    const curves = validateKickCurves(preset.curves);
+    const parameters = definition.parameters.filter(spec => spec.owner !== "host" && spec.direction === "input");
+    if (Object.keys(preset.params).length !== parameters.length || !parameters.every(spec => Number.isFinite(preset.params[spec.id]))) throw new Error("Preset parameters are incomplete");
+    await send([
+      { type: "kick.curves", args: { instanceId: instance.id, curves } },
+      { type: "instance.parameters", args: { instanceId: instance.id, values: parameters.map(spec => ({ parameterId: spec.id, value: preset.params[spec.id] })) } },
+    ], "Load Kick preset");
+  }
+  async function downloadBundle() {
+    const response = await fetch("/api/bundle");
+    if (!response.ok) throw new Error((await response.json()).message);
+    downloadBlob(await response.blob(), `${p.name.replace(/[^\p{L}\p{N} ._-]/gu, "_")}.fractal`);
+    setNotice("Saved a portable copy with its samples.");
+  }
+  async function exportWav(range?: { start: number; end: number }) {
+    setNotice("Rendering native WAV…");
+    const result = await api("export", { range });
+    const a = document.createElement("a");
+    a.href = result.url; a.download = range ? "Fractal-range.wav" : "Fractal-composition.wav"; a.click();
+    setNotice("Native WAV exported.");
+  }
   const observe = () => {};
   return <div className="app studio-app composer-app">
     <header className="topbar"><div className="brand"><span className="brand-mark">F</span><div><span className="wordmark">FRACTAL</span><span className="subtitle">NATIVE COMPOSITION PREVIEW</span></div></div><div className="project-heading"><strong>{p.name}</strong><small>{state.saved ? "Saved" : "In memory"} · revision {p.revision}</small></div><div className="transport"><button disabled={busy} onClick={() => invoke(async () => { await api("transport", { action: "play" }); await refresh(); setNotice("Playing native project audio. Structural edits pause; module parameter commits deliver live."); })}>▶ Play song</button><button disabled={busy || !state.native.playing} onClick={() => invoke(async () => { await api("transport", { action: "stop" }); await refresh(); })}>■ Stop</button><output>{(state.native.frame / 48000).toFixed(1)} s</output><span>{p.tempo[0].bpm} BPM</span></div></header>
-    <nav className="workspace-toolbar" aria-label="Workspace editors">{EDITORS.map(item => <button key={item.id} onClick={() => desktop.open(item.id)}>{item.name}</button>)}<span className="toolbar-spacer"/><button disabled={busy || !state.history.undo.length} onClick={() => invoke(() => history("undo"))}>Undo</button><button disabled={busy || !state.history.redo.length} onClick={() => invoke(() => history("redo"))}>Redo</button><button disabled={busy} onClick={() => invoke(async () => { await api("save", {}); await refresh(); setNotice("Saved in the preview project folder."); })}>Save</button><a href="/api/archive" download>Download project</a><button disabled={busy} onClick={() => file.current?.click()}>Open project</button><input ref={file} type="file" accept=".json" hidden onChange={e => { const selected = e.target.files?.[0]; if (selected) invoke(async () => { await api("open", { archive: await selected.text() }); await refresh(); setEditor(""); setNote(""); }); e.target.value = ""; }}/><button disabled={busy} onClick={() => invoke(async () => { setNotice("Rendering native WAV…"); const result = await api("export", {}); const a = document.createElement("a"); a.href = result.url; a.download = "Fractal-composition.wav"; a.click(); setNotice("Native WAV exported."); })}>Export WAV</button></nav>
+    <nav className="workspace-toolbar" aria-label="Workspace editors">
+      {EDITORS.map(item => <button key={item.id} onClick={() => desktop.open(item.id)}>{item.name}</button>)}
+      <span className="toolbar-spacer"/>
+      <button disabled={busy || !state.history.undo.length} onClick={() => invoke(() => history("undo"))}>Undo</button>
+      <button disabled={busy || !state.history.redo.length} onClick={() => invoke(() => history("redo"))}>Redo</button>
+      <button disabled={busy} onClick={() => invoke(async () => { await api("save", {}); await refresh(); setNotice("Saved in the preview project folder."); })}>Save</button>
+      <button disabled={busy} onClick={() => invoke(downloadBundle)}>Save As…</button>
+      <button disabled={busy} onClick={() => file.current?.click()}>Open project</button>
+      <button disabled={busy} onClick={() => setFilesOpen(!filesOpen)} aria-expanded={filesOpen}>Project tools</button>
+      <button disabled={busy} onClick={() => invoke(() => exportWav())}>Export WAV</button>
+      <button disabled={busy} onClick={() => setRangeOpen(!rangeOpen)} aria-expanded={rangeOpen}>Range</button>
+      <input ref={file} type="file" accept=".fractal,.json" hidden onChange={event => {
+        const selected = event.currentTarget.files?.[0]; event.currentTarget.value = "";
+        if (selected) invoke(() => openFile(selected));
+      }}/>
+      <input ref={relink} type="file" accept=".wav,audio/wav" hidden onChange={event => {
+        const wav = event.currentTarget.files?.[0]; event.currentTarget.value = "";
+        if (wav) invoke(async () => {
+          const response = await fetch("/api/relink", { method: "POST", body: wav });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.message);
+          await refresh(); setNotice("Sample restored.");
+        });
+      }}/>
+    </nav>
+    {filesOpen && <form className="composer-actions composer-toolbar-form" onSubmit={event => {
+      event.preventDefault();
+      invoke(async () => { await api("new", { name: projectName }); await refresh(); resetSelection(); setProjectName(""); setNotice("New project ready."); });
+    }}>
+      <label>New project name <input value={projectName} maxLength={120} onChange={event => setProjectName(event.target.value)} required /></label>
+      <button disabled={busy}>New project</button>
+      <button type="button" disabled={busy} onClick={() => relink.current?.click()}>Locate missing WAV</button>
+      <a href="/api/archive" download>Session JSON</a>
+    </form>}
+    {rangeOpen && <form className="composer-actions composer-toolbar-form" onSubmit={event => {
+      event.preventDefault();
+      invoke(() => exportWav({ start: (startBar - 1) * 3840, end: Math.min(lastBar * 3840, p.end) }));
+    }}>
+      <label>First bar <input type="number" min={1} max={Math.ceil(p.end / 3840)} step={1} value={startBar} onChange={event => setStartBar(Number(event.target.value))} required /></label>
+      <label>Last bar <input type="number" min={startBar} max={Math.ceil(p.end / 3840)} step={1} value={lastBar} onChange={event => setLastBar(Number(event.target.value))} required /></label>
+      <button type="button" disabled={busy || !Number.isInteger(startBar) || startBar < 1 || (startBar - 1) * 3840 >= p.end} onClick={() => invoke(async () => { await api("transport", { action: "play", tick: (startBar - 1) * 3840 }); await refresh(); })}>Play from first bar</button>
+      <button disabled={busy}>Export range</button>
+    </form>}
     <div className="desktop-shell browser-hidden"><main className="desktop-canvas" ref={desktop.canvas} aria-label="Fractal composition desktop">
       <DesktopWindow id="playlist" onInteraction={observe} subtitle="Real linked pattern placements"><div className="composer-panel"><h2>Arrangement</h2><p>Selected: {clip?.id} · {pattern?.name} · {clips.filter(c => c.contentId === pattern?.id).length} linked placements</p><div className="composer-clips">{clips.map(c => <button key={c.id} aria-label={`Select ${c.id}`} {...menuHandlers(`Bar ${Math.floor(c.start / 3840) + 1}`, [
         { label: "Select clip", run: () => selectClip(c.id) },
@@ -178,18 +361,41 @@ function Composer({ initial }: { initial: State }) {
         editAction("Delete note", () => [{ type: "note.remove", args: { noteId: n.id } }]),
       ])} className={selected?.id === n.id ? "selected" : ""} style={{ left: `${n.start / pattern.length * 100}%`, width: `${n.duration / pattern.length * 100}%` }} onClick={() => setNote(n.id)}>{pitchName(n.pitch)}</button>)}</div></div>)}</div>{selected && <NoteFields key={`${selected.id}:${p.revision}`} note={selected} disabled={busy} commit={note => invoke(() => send([{ type: "note.edit", args: { noteId: selected.id, start: note.start, duration: note.duration, pitch: note.pitch, velocity: note.velocity } }], "Edit note"))} remove={() => invoke(() => send([{ type: "note.remove", args: { noteId: selected.id } }], "Delete note"))}/>}</div></DesktopWindow>
       <DesktopWindow id="mixer" onInteraction={observe} subtitle="Independent channels and ordered native inserts"><div className="composer-panel">{p.mixers.map(m => <div className="composer-mixer" key={m.id}><strong>{m.name}</strong><label>Gain<input aria-label={`${m.name} gain`} type="range" min={0} max={1.5} step={.01} defaultValue={m.gain} key={`${m.id}:${p.revision}`} disabled={busy} onPointerUp={e => invoke(() => send([{ type: "mixer.level", args: { mixerId: m.id, gain: Number(e.currentTarget.value), pan: m.pan, mute: m.mute, solo: false } }], "Mixer gain"))}/></label><button disabled={busy} aria-pressed={m.mute} onClick={() => invoke(() => send([{ type: "mixer.level", args: { mixerId: m.id, gain: m.gain, pan: m.pan, mute: !m.mute, solo: false } }], "Mixer mute"))}>{m.mute ? "Unmute" : "Mute"}</button>{m.inserts.map(fx => <button key={fx.id} onClick={() => setEditor(fx.id)}>Pro EQ · {fx.id}</button>)}</div>)}<p className="browser-note">Source → its mixer → master. Structural edits currently pause playback; press Play to hear the updated graph.</p></div></DesktopWindow>
-      <DesktopWindow id="automation" onInteraction={observe} subtitle="Engine delivery increment in progress"><div className="composer-panel"><h2>Automation</h2><p>Stored curves are compiled into native control events. Capture and Touch takeover controls are still being connected.</p></div></DesktopWindow>
+      <DesktopWindow id="automation" onInteraction={observe}><div className="composer-panel">
+        {automationClip && automation ? <>
+          <label>Automation clip <select aria-label="Automation clip" value={automationClip.id} onChange={event => setAutomation(event.target.value)}>
+            {automationClips.map(item => <option key={item.id} value={item.id}>{p.automation.find(curve => curve.id === item.contentId)?.name}</option>)}
+          </select></label>
+          <AutomationEditor key={automationClip.id} curve={automation} clip={automationClip} busy={busy} submit={(edits, label) => invoke(() => send(edits, label))}/>
+          <button disabled={busy} onClick={() => invoke(() => send([{ type: "placement.remove", args: { placementId: automationClip.id } }], "Remove automation clip"))}>Remove automation clip</button>
+        </> : <p>Right-click a module control to create an automation clip.</p>}
+      </div></DesktopWindow>
       <DesktopWindow id="context" onInteraction={observe} subtitle="Application state and actual host telemetry"><div className="composer-panel"><h2>Native playback</h2><p>{state.native.playing ? "Playing" : "Stopped"} · {state.native.callbacks} callbacks</p><p>Over-budget callbacks: {state.native.overBudget ?? 0}<br/>Output guard clipped samples: {state.native.clippedSamples ?? 0}</p><p>Full platform/performance qualification and human listening remain pending.</p><h3>Recent application gestures</h3>{state.context.recent.map(g => <p key={g.sequence}>{g.controlId} · {g.status}</p>)}</div></DesktopWindow>
     </main></div>
     {editor && definition && <div className="composer-modal" role="dialog" aria-modal="true" aria-label={`${definition.id} editor`}><div className="composer-module"><header><strong>{p.sources.find(s => s.instrument.id === editor.id)?.name ?? "Pro EQ"}</strong><button onClick={() => setEditor("")}>Close module</button></header>
-      {state.kickCurves && editor.moduleId === "studio.synth.kick" && <KickCurveEditor key={`${p.id}:${editor.id}:curves`}
-        saved={(editor.state as { kickCurves?: KickCurves }).kickCurves} bassOnsetMs={bassOnsetMs}
-        commit={curves => send([{ type: "kick.curves", args: { instanceId: editor.id, curves } }], "Edit Kick curves", p.revision)}
-        render={async (withBass, curves) => {
-          const response = await fetch("/api/kick-audition", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ instanceId: editor.id, withBass, curves }) });
-          if (!response.ok) throw new Error("Native Kick audition failed");
-          return response.arrayBuffer();
-        }}/>}
+      {state.kickCurves && editor.moduleId === "studio.synth.kick" && <>
+        <KickCurveEditor key={`${p.id}:${editor.id}:curves`}
+          saved={(editor.state as { kickCurves?: KickCurves }).kickCurves} bassOnsetMs={bassOnsetMs}
+          commit={curves => send([{ type: "kick.curves", args: { instanceId: editor.id, curves } }], "Edit Kick curves", p.revision)}
+          render={(withBass, curves) => kickAudition(editor.id, withBass, curves)}/>
+        <div className="composer-actions kick-curve-editor">
+          <button disabled={busy || !(editor.state as { kickCurves?: KickCurves }).kickCurves} onClick={() => {
+            const { params, kickCurves } = editor.state as { params: Record<string, number>; kickCurves: KickCurves };
+            const editable = definition.parameters.filter(spec => spec.owner !== "host" && spec.direction === "input");
+            const preset = { kind: "fractal-kick-preset", version: 1, curves: kickCurves, params: Object.fromEntries(editable.map(spec => [spec.id, params[spec.id]])) };
+            downloadBlob(new Blob([JSON.stringify(preset)], { type: "application/json" }), "Fractal-Kick.json");
+          }}>Save Kick preset</button>
+          <button disabled={busy} onClick={() => kickPresetFile.current?.click()}>Load Kick preset</button>
+          <input ref={kickPresetFile} type="file" accept=".json" aria-label="Kick preset file" hidden onChange={event => {
+            const preset = event.currentTarget.files?.[0]; event.currentTarget.value = "";
+            if (preset) invoke(() => loadKickPreset(preset, editor, definition));
+          }}/>
+          <button disabled={busy} onClick={() => invoke(async () => {
+            const curves = (editor.state as { kickCurves?: KickCurves }).kickCurves ?? curveDefaults;
+            downloadBlob(new Blob([await kickAudition(editor.id, false, curves)], { type: "audio/wav" }), "Fractal-Kick.wav");
+          })}>Export Kick WAV</button>
+        </div>
+      </>}
       {editor.moduleId === "studio.synth.samplesynth" ? <section className="composer-panel" aria-label="Resident Sample Synth">
         <h2>Sample Synth</h2><p>{p.sources.find(s => s.instrument.id === editor.id)?.name} · C4 at original pitch by default</p>
         <div className="composer-actions">{definition.parameters.filter(spec => spec.owner !== "host").map(spec => {
@@ -202,9 +408,9 @@ function Composer({ initial }: { initial: State }) {
               commit(Math.max(spec.min, Math.min(spec.max, spec.min + Math.round((raw - spec.min) / spec.step) * spec.step)));
             }}/></label>;
         })}</div>
-      </section> : state.kickCurves && editor.moduleId === "studio.synth.kick" ? <details><summary>Classic controls and output shaping</summary>{(editor.state as { kickCurves?: KickCurves }).kickCurves && <p>Pitch and Amp curves control tuning and envelope. Click, drive, clipping and level remain available below.</p>}{<ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice}/>}</details> : <ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice}/>}</div></div>}
+      </section> : state.kickCurves && editor.moduleId === "studio.synth.kick" ? <details><summary>Classic controls and output shaping</summary>{(editor.state as { kickCurves?: KickCurves }).kickCurves && <p>Pitch and Amp curves control tuning and envelope. Click, drive, clipping and level remain available below.</p>}{<ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice} openAutomation={openAutomation}/>}</details> : <ModuleEditor key={`${p.id}:${editor.id}`} instance={editor} definition={definition} state={stateRef} refresh={refresh} send={send} problem={setNotice} openAutomation={openAutomation}/>}</div></div>}
     {menu && <CompositionMenu menu={menu} close={(restoreFocus = true) => { setMenu(null); if (restoreFocus) menu.anchor.focus(); }} />}
-    <footer className="bottom-status"><span role="status">{state.warning || notice}</span><span>Native 48 kHz · automation capture pending</span></footer>
+    <footer className="bottom-status"><span role="status">{state.warning || notice}</span><span>Native 48 kHz</span></footer>
   </div>;
 }
 function NoteFields({ note, disabled, commit, remove }: { note: Note; disabled: boolean; commit: (note: Note) => void; remove: () => void }) {

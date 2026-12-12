@@ -109,7 +109,8 @@ export const commands = {
     add(p.patterns, { ...pattern, id: a.patternId, notes: pattern.notes.map((n, i) => ({ ...n, id: a.noteIds[i] })) });
     clip.contentId = a.patternId;
   }),
-  "automation.add": define("Create one/two-axis automation content; engine Read/Touch delivery is later", automationSchema, "project", null, (p, a) => add(p.automation, a)),
+  "automation.add": define("Create one/two-axis automation content", automationSchema, "project", null, (p, a) => add(p.automation, a)),
+  "automation.mode": define("Set the automation clip to Read or Touch", object({ automationId: id, mode: choice("read", "touch") }), "automation", "automationId", (p, a) => { find(p.automation, a.automationId).mode = a.mode; }),
   "automation.points": define("Edit paired automation points atomically", object({ automationId: id, points: array(object({ tick, values: array(num(0, 1), 2) })) }), "automation", "automationId", (p, a) => { find(p.automation, a.automationId).points = a.points; }),
   "automation.make_unique": define("Fork automation content independently of notes", object({ placementId: id, automationId: id }), "placement", "placementId", (p, a) => {
     const clip = find(p.placements, a.placementId);
