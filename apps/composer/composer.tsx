@@ -42,7 +42,13 @@ function Composer({ initial }: { initial: State }) {
   const [noteId, setNote] = useState(""), [editorId, setEditor] = useState("");
   const file = useRef<HTMLInputElement>(null), roll = useRef<HTMLDivElement>(null);
   stateRef.current = state;
-  async function refresh() { const next = await api("state"); stateRef.current = next; setState(next); }
+  async function refresh() {
+    const next: State = await api("state");
+    // Concurrent playback polling can return an older snapshot after an edit.
+    // Never replace a newer revision of the same project with that stale reply.
+    if (next.project.id === stateRef.current.project.id && next.project.revision < stateRef.current.project.revision) return;
+    stateRef.current = next; setState(next);
+  }
   async function run(fn: () => Promise<void>) { setBusy(true); try { await fn(); } catch (error) { setNotice(String(error)); throw error; } finally { setBusy(false); } }
   const invoke = (fn: () => Promise<void>) => { void run(fn).catch(() => {}); };
   const send = async (commands: Command[], label: string, expected = stateRef.current.project.revision, key = uid("edit")) => {

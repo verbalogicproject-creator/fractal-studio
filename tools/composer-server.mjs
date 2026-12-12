@@ -114,7 +114,13 @@ async function handle(request, response) {
       let receipt;
       try { receipt = await app.execute(input); }
       catch (error) { if (observed) context.complete("failed", observed.values, Date.now()); throw error; }
-      if (observed) context.complete("completed", observed.values, Date.now(), receipt.transactionId);
+      if (observed) {
+        // An idempotent/no-op gesture can still yield a valid application receipt
+        // without an affected object. Do not turn a committed edit into an error.
+        const affected = receipt.affected.some(item => item.kind === "instance" && item.id === input.commands[0]?.args?.instanceId);
+        if (input.commands[0]?.type !== "instance.parameters" || affected) context.complete("completed", observed.values, Date.now(), receipt.transactionId);
+        else context.complete("cancelled", observed.values, Date.now());
+      }
       let deliveryWarning = "";
       if (native && !native.dead && receipt.revision !== before) {
         try {
