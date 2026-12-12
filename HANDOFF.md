@@ -1,3 +1,11 @@
+# Milestone 2 — Linux desktop preview
+
+The local Electron package now runs the existing Composer and native host.
+New, Open, Open Recent, Save As, WAV export and missing WAV recovery use the
+desktop project workflow. See the [build and test guide](docs/desktop-preview.md).
+Port 5248 continues to serve the browser preview. Long-media collection
+and the production palette are the next milestone work.
+
 # Consolidated roadmap — Assets Browser, Mixer menus and audio import
 
 [Port 5248](http://127.0.0.1:5248) runs Assets, Mixer and WAV/AIFF/MP3 import

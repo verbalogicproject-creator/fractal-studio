@@ -1,3 +1,4 @@
+/// <reference path="../desktop/bridge.d.ts" />
 import { KickCurveEditor } from "../../../instruments-plugins/kick/editor/KickCurveEditor.tsx";
 import { curveDefaults, validateKickCurves, type KickCurves } from "../../../instruments-plugins/kick/curve-state.ts";
 /// <reference path="../../../module-sdk/ui/css.d.ts" />
@@ -288,7 +289,7 @@ function Composer({ initial }: { initial: State }) {
     }
     timer = setTimeout(tick, 350); return () => { active = false; clearTimeout(timer); };
   }, []);
-  useEffect(() => { const handler = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); invoke(async () => { await api("save", {}); await refresh(); setNotice("Project saved to the preview's project folder."); }); } }; window.addEventListener("keydown", handler); return () => window.removeEventListener("keydown", handler); }, []);
+
   const p = state.project, clips = p.placements.filter(c => c.kind === "pattern"), clip = clips.find(c => c.id === clipId) ?? clips[0];
   const pattern = p.patterns.find(pattern => pattern.id === clip?.contentId) ?? p.patterns[0], source = p.sources.find(s => s.id === sourceId) ?? p.sources[0];
   const notes = useMemo(() => pattern?.notes.filter(note => note.sourceId === source?.id) ?? [], [pattern, source?.id]);
@@ -700,31 +701,72 @@ function Composer({ initial }: { initial: State }) {
       { type: "instance.parameters", args: { instanceId: instance.id, values: parameters.map(spec => ({ parameterId: spec.id, value: preset.params[spec.id] })) } },
     ], "Load Kick preset");
   }
+  async function saveCurrent() {
+    await api("save", {});
+    await refresh();
+    setNotice(window.fractalDesktop ? "Project saved in the Fractal project folder." : "Saved in the preview project folder.");
+  }
+  async function openDesktopProject(index?: number) {
+    const bridge = window.fractalDesktop;
+    if (!bridge) return;
+    const result = index === undefined ? await bridge.openProject() : await bridge.openRecent(index);
+    if (result.completed) {
+      await refresh(); resetSelection(); setNotice("Project opened.");
+    }
+  }
   async function downloadBundle() {
+    if (window.fractalDesktop) {
+      if ((await window.fractalDesktop.saveProject()).completed) setNotice("Saved a portable copy with its samples.");
+      return;
+    }
     const response = await fetch("/api/bundle");
     if (!response.ok) throw new Error((await response.json()).message);
     downloadBlob(await response.blob(), `${p.name.replace(/[^\p{L}\p{N} ._-]/gu, "_")}.fractal`);
     setNotice("Saved a portable copy with its samples.");
   }
   async function exportWav(range?: { start: number; end: number }) {
+    if (window.fractalDesktop) {
+      if ((await window.fractalDesktop.exportWav(range)).completed) setNotice("Native WAV exported.");
+      return;
+    }
     setNotice("Rendering native WAV…");
     const result = await api("export", { range });
     const a = document.createElement("a");
     a.href = result.url; a.download = range ? "Fractal-range.wav" : "Fractal-composition.wav"; a.click();
     setNotice("Native WAV exported.");
   }
+  useEffect(() => {
+    const bridge = window.fractalDesktop;
+    if (bridge) return bridge.onFileAction((action, index) => {
+      if (busy) return;
+      if (action === "new") setFilesOpen(true);
+      if (action === "open") invoke(() => openDesktopProject());
+      if (action === "recent" && index !== undefined) invoke(() => openDesktopProject(index));
+      if (action === "save") invoke(saveCurrent);
+      if (action === "saveAs") invoke(downloadBundle);
+      if (action === "export") invoke(() => exportWav());
+    });
+    const handleSave = (event: KeyboardEvent) => {
+      if (!busy && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        invoke(saveCurrent);
+      }
+    };
+    window.addEventListener("keydown", handleSave);
+    return () => window.removeEventListener("keydown", handleSave);
+  });
   const observe = () => {};
   return <div className="app studio-app composer-app">
-    <header className="topbar"><div className="brand"><span className="brand-mark">F</span><div><span className="wordmark">FRACTAL</span><span className="subtitle">NATIVE COMPOSITION PREVIEW</span></div></div><div className="project-heading"><strong>{p.name}</strong><small>{state.saved ? "Saved" : "In memory"} · revision {p.revision}</small></div><div className="transport"><button disabled={busy} onClick={() => invoke(async () => { await api("transport", { action: "play" }); await refresh(); setNotice(p.loop.enabled ? "Playing the saved Playlist loop." : "Playing native project audio. Structural edits pause; module parameter commits deliver live."); })}>▶ Play song</button><button disabled={busy || !state.native.playing} onClick={() => invoke(async () => { await api("transport", { action: "stop" }); await refresh(); })}>■ Stop</button><output>{(state.native.frame / 48000).toFixed(1)} s</output><span>{p.tempo[0].bpm} BPM</span></div></header>
+    <header className="topbar"><div className="brand"><span className="brand-mark">F</span><div><span className="wordmark">FRACTAL</span><span className="subtitle">{window.fractalDesktop ? "DESKTOP" : "NATIVE COMPOSITION PREVIEW"}</span></div></div><div className="project-heading"><strong>{p.name}</strong><small>{state.saved ? "Saved" : "In memory"} · revision {p.revision}</small></div><div className="transport"><button disabled={busy} onClick={() => invoke(async () => { await api("transport", { action: "play" }); await refresh(); setNotice(p.loop.enabled ? "Playing the saved Playlist loop." : "Playing native project audio. Structural edits pause; module parameter commits deliver live."); })}>▶ Play song</button><button disabled={busy || !state.native.playing} onClick={() => invoke(async () => { await api("transport", { action: "stop" }); await refresh(); })}>■ Stop</button><output>{(state.native.frame / 48000).toFixed(1)} s</output><span>{p.tempo[0].bpm} BPM</span></div></header>
     <nav className="workspace-toolbar" aria-label="Workspace editors">
       {state.samples && <button type="button" aria-expanded={assetsOpen} onClick={() => setAssetsOpen(!assetsOpen)}>Assets</button>}
       {EDITORS.map(item => <button key={item.id} onClick={() => desktop.open(item.id)}>{item.name}</button>)}
       <span className="toolbar-spacer"/>
       <button disabled={busy || !state.history.undo.length} onClick={() => invoke(() => history("undo"))}>Undo</button>
       <button disabled={busy || !state.history.redo.length} onClick={() => invoke(() => history("redo"))}>Redo</button>
-      <button disabled={busy} onClick={() => invoke(async () => { await api("save", {}); await refresh(); setNotice("Saved in the preview project folder."); })}>Save</button>
+      <button disabled={busy} onClick={() => invoke(saveCurrent)}>Save</button>
       <button disabled={busy} onClick={() => invoke(downloadBundle)}>Save As…</button>
-      <button disabled={busy} onClick={() => file.current?.click()}>Open project</button>
+      <button disabled={busy} onClick={() => window.fractalDesktop ? invoke(() => openDesktopProject()) : file.current?.click()}>Open project</button>
       <button disabled={busy} onClick={() => setFilesOpen(!filesOpen)} aria-expanded={filesOpen}>Project tools</button>
       <button disabled={busy} onClick={() => invoke(() => exportWav())}>Export WAV</button>
       {state.agent?.available && <button type="button" disabled={busy} aria-pressed={state.agent.enabled}
@@ -750,9 +792,17 @@ function Composer({ initial }: { initial: State }) {
       event.preventDefault();
       invoke(async () => { await api("new", { name: projectName }); await refresh(); resetSelection(); setProjectName(""); setNotice("New project ready."); });
     }}>
-      <label>New project name <input value={projectName} maxLength={120} onChange={event => setProjectName(event.target.value)} required /></label>
+      <label>New project name <input autoFocus={Boolean(window.fractalDesktop)} value={projectName} maxLength={120} onChange={event => setProjectName(event.target.value)} required /></label>
       <button disabled={busy}>New project</button>
-      <button type="button" disabled={busy} onClick={() => relink.current?.click()}>Locate missing WAV</button>
+      <button type="button" disabled={busy} onClick={() => {
+        const bridge = window.fractalDesktop;
+        if (!bridge) return relink.current?.click();
+        invoke(async () => {
+          if ((await bridge.relinkWav()).completed) {
+            await refresh(); setNotice("Sample restored.");
+          }
+        });
+      }}>Locate missing WAV</button>
       <a href="/api/archive" download>Session JSON</a>
     </form>}
     {rangeOpen && <form className="composer-actions composer-toolbar-form" onSubmit={event => {

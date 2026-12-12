@@ -1,7 +1,8 @@
 // Thin loopback preview adapter over the real application/native authority.
 // No simulated song store. Production Electron shell can consume the same service.
 import { createServer } from "node:http";
-import { constants } from "node:fs";
+import { constants, createReadStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { readFile, writeFile, mkdir, rename, mkdtemp, rm, readdir, open, lstat } from "node:fs/promises";
 import { resolve, basename, extname } from "node:path";
 import { spawn, execFile } from "node:child_process";
@@ -31,8 +32,11 @@ import { createModuleAuthority, initialState, toNormalized } from "../../module-
 
 const { values } = parseArgs({ options: { binary: { type: "string" }, assets: { type: "string" }, "library-root": { type: "string" }, data: { type: "string" }, port: { type: "string", default: "5190" }, backend: { type: "string", default: "pulseaudio" }, "kick-curves": { type: "boolean", default: false }, samples: { type: "boolean", default: false }, "mix-effects": { type: "boolean", default: false }, "stretch-worklet": { type: "string" }, fm: { type: "boolean", default: false }, space3d: { type: "boolean", default: false }, mcp: { type: "boolean", default: false } } });
 if (!values.binary || !values.assets || !values.data) throw new Error("Supply --binary --assets --data; optional --port --backend");
-const port = Number(values.port); if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid port");
-const origin = `http://127.0.0.1:${port}`, data = resolve(values.data), assets = resolve(values.assets);
+const desktopToken = process.connected ? process.env.FRACTAL_DESKTOP_TOKEN : undefined;
+let port = Number(values.port);
+if (!Number.isInteger(port) || port > 65535 || (port < 1024 && !(port === 0 && desktopToken))) throw new Error("Invalid port");
+let origin = `http://127.0.0.1:${port}`;
+const data = resolve(values.data), assets = resolve(values.assets);
 await mkdir(data, { recursive: true });
 const stretch = values["stretch-worklet"] ? prepareStretch(await readFile(resolve(values["stretch-worklet"]), "utf8")) : undefined;
 const definitions = await Promise.all(["kick", "psybass", "pro-eq", ...(values.samples ? ["sample-synth"] : []), ...(values["mix-effects"] ? ["delay", "pro-filter"] : []), ...(values.space3d ? ["space3d"] : []), ...(values.fm ? ["fm"] : [])].map(async folder => JSON.parse(await readFile(new URL(`../../instruments-plugins/${folder}/definition.json`, import.meta.url), "utf8"))));
@@ -903,7 +907,7 @@ async function handle(request, response) {
   }
   if (request.method === "GET" && /^\/export\/export-(?:range-)?[a-f0-9-]+\.wav$/.test(request.url)) {
     const name = request.url.includes("/export-range-") ? "Fractal-range.wav" : "Fractal-composition.wav";
-    response.writeHead(200, { "Content-Type": "audio/wav", "Content-Disposition": `attachment; filename="${name}"` }); return response.end(await readFile(resolve(data, basename(request.url))));
+    response.writeHead(200, { "Content-Type": "audio/wav", "Content-Disposition": `attachment; filename="${name}"` }); return pipeline(createReadStream(resolve(data, basename(request.url))), response);
   }
   const files = { "/": ["index.html", "text/html"], "/composer.js": ["composer.js", "text/javascript"], "/composer.css": ["composer.css", "text/css"] };
   if (request.method === "GET" && Object.hasOwn(files, request.url)) { const [file, mime] = files[request.url]; response.writeHead(200, { "Content-Type": mime }); return response.end(await readFile(resolve(assets, file))); }
@@ -945,12 +949,25 @@ async function handleAssets(request, response) {
   } finally { if (previewController === controller) previewController = undefined; }
 }
 const server = createServer((request, response) => {
+  if (desktopToken && request.url !== "/internal/mcp" && request.headers["x-fractal-desktop"] !== desktopToken) {
+    return json(response, 403, { message: "Desktop session required" });
+  }
+  if (desktopToken) {
+    response.setHeader("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+  }
   if (values.samples && request.method === "GET" && request.url.startsWith("/api/assets/")) {
     void handleAssets(request, response).catch(error => requestError(error, response));
     return;
   }
   queue = queue.then(() => handle(request, response)).catch(error => requestError(error, response));
 });
+await new Promise((ready, fail) => {
+  server.once("error", fail);
+  server.listen(port, "127.0.0.1", ready);
+});
+port = server.address().port;
+origin = `http://127.0.0.1:${port}`;
 if (values.mcp) {
   bridge = createComposerMcp(data, origin, service, {
     execute: (envelope, preview) => executeCommand(envelope, preview, false),
@@ -962,5 +979,17 @@ if (values.mcp) {
   await mkdir(resolve(data, "media-inbox"), { recursive: true, mode: 0o700 });
   await bridge.enable();
 }
-server.listen(port, "127.0.0.1", () => console.log(`Fractal native composition preview ${origin}; Play opens the selected native backend. Structural edits pause; parameter edits deliver live.`));
-process.on("SIGTERM", () => { bridge?.close(); native?.child.kill("SIGTERM"); server.close(); });
+function shutdown() {
+  bridge?.close();
+  previewController?.abort();
+  native?.child.kill("SIGTERM");
+  server.close();
+  server.closeAllConnections();
+  if (process.connected) process.disconnect();
+}
+process.once("SIGTERM", shutdown);
+if (desktopToken) {
+  process.once("disconnect", shutdown);
+  process.send?.({ origin });
+}
+console.log(`Fractal native composition preview ${origin}; Play opens the selected native backend. Structural edits pause; parameter edits deliver live.`);
