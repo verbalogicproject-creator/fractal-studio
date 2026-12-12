@@ -27,7 +27,7 @@ listening and Windows are separately pending. Other existing screens stay distin
 ## Manual test
 
 Open127.0.0.1:5190. Play song starts the8-bar kick/bass project at the beginning.
-Open Channel rack; each source's Open module shows its ORIGINAL face. Change Psy
+Open Channel rack; click a source name to select it and open its ORIGINAL face. Change Psy
 Bass Filter Cutoff while playing: a completed gesture updates the native graph
 without stopping. Open Mixer and bassEQ for Pro EQ. Structural/note/mixer edits
 currently pause playback; press Play again to hear the new graph. Open/maximize

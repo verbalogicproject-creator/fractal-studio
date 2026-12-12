@@ -16,7 +16,7 @@ await page.waitForFunction(async () => (await fetch("/api/state").then(r => r.js
 let playing = await read(); assert(playing.native.playing); assert.equal(playing.native.nonfinite, 0);
 await page.getByRole("button", { name: "Channel rack", exact: true }).click();
 if (await page.getByRole("button", { name: "Maximize Channel rack window", exact: true }).count()) await page.getByRole("button", { name: "Maximize Channel rack window", exact: true }).click();
-await page.getByRole("button", { name: "Open module", exact: true }).nth(1).click();
+await page.locator(".rack-source").filter({ hasText: "Psy Bass" }).click();
 await page.locator('[data-face="psybass"]').waitFor();
 const cutoff = page.getByRole("region", { name: "Filter", exact: true }).getByRole("textbox", { name: "Cutoff value", exact: true });
 const liveBefore = await read();
@@ -39,10 +39,10 @@ await page.waitForFunction(revision => fetch("/api/state").then(r => r.json()).t
 const edited = await read(); assert.equal(edited.project.patterns[0].notes.length, initial.project.patterns[0].notes.length);
 await page.getByRole("button", { name: "Undo", exact: true }).click();
 await page.waitForFunction(revision => fetch("/api/state").then(r => r.json()).then(s => s.project.revision > revision), edited.project.revision);
-await page.getByRole("button", { name: "Open module", exact: true }).nth(1).click();
+await page.locator(".rack-source").filter({ hasText: "Psy Bass" }).click();
 await page.locator('[data-face="psybass"]').waitFor();
 await page.getByRole("button", { name: "Close module", exact: true }).click();
-await page.getByRole("button", { name: "Open module", exact: true }).first().click();
+await page.locator(".rack-source").filter({ hasText: "Kick" }).click();
 await page.locator('[data-face="kick"]').waitFor();
 await page.getByRole("button", { name: "Close module", exact: true }).click();
 await page.getByRole("button", { name: "Save", exact: true }).click();
