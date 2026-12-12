@@ -171,7 +171,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
   }
   function stretchMaximum(audio: Extract<Placement, { audio: unknown }>["audio"]) {
     const seconds = audio.sourceLength * 60 / (project.ppq * audio.sourceBpm);
-    return Math.max(100, Math.min(200, Math.floor(3000 / seconds)));
+    return Math.min(200, Math.floor(3000 / seconds));
   }
   function audioFadeFields(clip: Extract<Placement, { audio: unknown }>) {
     const { audio, offset, duration } = clip;
@@ -227,13 +227,13 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
           "Route Playlist WAV")}>{fxOptions}</select></label>}
       {selected && "audio" in selected && audioFadeFields(selected)}
       {stretchAvailable && selected && "audio" in selected && <label>Stretch (%) <input className="playlist-fade-input"
-        type="number" aria-label="Clip stretch percent" min={50} max={stretchMaximum(selected.audio)} step={1} disabled={busy}
+        type="number" aria-label="Clip stretch percent" min={50} max={Math.max(100, stretchMaximum(selected.audio))} step={1} disabled={busy}
         key={`${selected.id}:${clipStretch(selected.audio)}`} defaultValue={clipStretch(selected.audio)}
         onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}
         onBlur={event => {
           const value = event.currentTarget.valueAsNumber, current = clipStretch(selected.audio);
           event.currentTarget.value = String(current);
-          if (Number.isInteger(value) && value >= 50 && value <= stretchMaximum(selected.audio) && value !== current) {
+          if (Number.isInteger(value) && value >= 50 && (value === 100 || value <= stretchMaximum(selected.audio)) && value !== current) {
             submit([{ type: "audio.stretch", args: { placementId: selected.id, percent: value } }], "Stretch Playlist WAV");
           }
         }}/></label>}

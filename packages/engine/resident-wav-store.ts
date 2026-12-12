@@ -9,7 +9,7 @@ function filename(sha256: string) {
 }
 
 /** Read only an owned, content-addressed resident file. Recheck bytes before use. */
-export async function readResidentWav(directory: string, sha256: string) {
+export async function readResidentWav(directory: string, sha256: string, maxSeconds = 30) {
   const file = await open(join(directory, filename(sha256)), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const info = await file.stat();
@@ -23,18 +23,18 @@ export async function readResidentWav(directory: string, sha256: string) {
     }
     if (cursor !== info.size) throw new Error("Resident sample changed while reading");
     const content = bytes.subarray(0, cursor);
-    return { bytes: content, sample: prepareResidentWav(content, sha256) };
+    return { bytes: content, sample: prepareResidentWav(content, sha256, maxSeconds) };
   } finally { await file.close(); }
 }
 
-export async function loadResidentWav(directory: string, sha256: string) {
-  return (await readResidentWav(directory, sha256)).sample;
+export async function loadResidentWav(directory: string, sha256: string, maxSeconds = 30) {
+  return (await readResidentWav(directory, sha256, maxSeconds)).sample;
 }
 
 /** Collect WAV bytes without replacing an existing file, even on concurrent import. */
-export async function collectResidentWav(directory: string, bytes: Uint8Array, validate?: (sample: ResidentSample) => void) {
+export async function collectResidentWav(directory: string, bytes: Uint8Array, validate?: (sample: ResidentSample) => void, maxSeconds = 30) {
   if (bytes.byteLength > maxResidentWavBytes) throw new Error("Resident WAV byte limit exceeded");
-  const content = Buffer.from(bytes), sample = prepareResidentWav(content);
+  const content = Buffer.from(bytes), sample = prepareResidentWav(content, undefined, maxSeconds);
   validate?.(sample);
   const name = filename(sample.sha256), target = join(directory, name);
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -45,7 +45,7 @@ export async function collectResidentWav(directory: string, bytes: Uint8Array, v
     try { await link(temporary, target); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      await loadResidentWav(directory, sample.sha256);
+      await loadResidentWav(directory, sample.sha256, maxSeconds);
     }
     return { filename: name, sample };
   } finally { await rm(stage, { recursive: true, force: true }); }
@@ -64,4 +64,35 @@ export function encodeNativeResident(sample: ResidentSample): Buffer {
     offset += 4;
   }
   return bytes;
+}
+
+/** Write planar 48 kHz float PCM in small blocks for the native disk reader. */
+export async function writeNativeStream(path: string, sample: ResidentSample) {
+  const rate = 48000, frames = Math.max(2, Math.round(sample.frames * rate / sample.rate));
+  const file = await open(path, "wx", 0o600);
+  const header = Buffer.alloc(16), block = Buffer.alloc(4096 * 4);
+  header.write("FRS1");
+  header.writeUInt32LE(rate, 4);
+  header.writeUInt32LE(frames, 8);
+  header.writeUInt32LE(sample.channels.length, 12);
+  try {
+    const write = async (data: Buffer) => {
+      for (let offset = 0; offset < data.length;) {
+        const { bytesWritten } = await file.write(data, offset, data.length - offset);
+        if (!bytesWritten) throw new Error("Short write to prepared Playlist PCM");
+        offset += bytesWritten;
+      }
+    };
+    await write(header);
+    for (const source of sample.channels) for (let start = 0; start < frames; start += 4096) {
+      const count = Math.min(4096, frames - start);
+      for (let index = 0; index < count; index++) {
+        const position = (start + index) * sample.rate / rate;
+        const first = Math.min(source.length - 1, Math.floor(position));
+        const second = Math.min(source.length - 1, first + 1);
+        block.writeFloatLE(source[first] + (source[second] - source[first]) * (position - first), index * 4);
+      }
+      await write(block.subarray(0, count * 4));
+    }
+  } finally { await file.close(); }
 }

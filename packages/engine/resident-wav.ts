@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 
 export const maxResidentWavBytes = 12 * 1024 * 1024;
-const maxSeconds = 30;
+export const maxPlaylistWavSeconds = 180;
 const pcmSubtype = [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
 
 export type ResidentSample = {
@@ -15,7 +15,7 @@ export type ResidentSample = {
 };
 
 /** Decode a bounded mono/stereo WAV. Callers own the result until publication. */
-export function prepareResidentWav(bytes: Uint8Array, expectedSha?: string): ResidentSample {
+export function prepareResidentWav(bytes: Uint8Array, expectedSha?: string, maxSeconds = 30): ResidentSample {
   if (bytes.length < 44 || bytes.length > maxResidentWavBytes) throw new Error("Resident WAV byte limit exceeded or header incomplete");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const tag = (offset: number) => String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]);
@@ -49,7 +49,7 @@ export function prepareResidentWav(bytes: Uint8Array, expectedSha?: string): Res
   if (!format || !payload || !payload.size || payload.size % format.stride) throw new Error("Missing or misaligned WAV audio");
   const { encoding, count, rate, bits, stride } = format;
   const frames = payload.size / stride;
-  if (frames > rate * maxSeconds) throw new Error("Resident WAV exceeds 30 seconds");
+  if (frames > rate * maxSeconds) throw new Error(`WAV exceeds ${maxSeconds} seconds`);
   const channels = Array.from({ length: count }, () => new Float32Array(frames));
   for (let frame = 0; frame < frames; frame++) for (let channel = 0; channel < count; channel++) {
     const at = payload.start + frame * stride + channel * bits / 8;

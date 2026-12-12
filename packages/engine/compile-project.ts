@@ -13,7 +13,7 @@ export interface PreparedPlan {
   instances: { id: string; module: string; mixer: number; samplePath?: string }[];
   mixers: { output: number; gain: number; pan: number; mute: boolean; inserts: number[]; route?: MixerRoute }[];
   events: { frame: number; instance: number; voice: number; parameter: string; value: number }[];
-  audio?: { path: string; mixer: number; start: number; end: number; offset: number; fades?: [number, number, number, number] }[];
+  audio?: { path: string; mixer: number; start: number; end: number; offset: number; fades?: [number, number, number, number]; streaming?: true }[];
   revision: number;
 }
 export function playlistWavKey(hash: string, percent: number): string {
@@ -23,7 +23,7 @@ const audioEffects = new Set(["studio.synth.proeq", "studio.synth.delay", "studi
 const effectLatency = (module: string) => module === "studio.synth.profilter" ? 7 : 0;
 const supported = new Set(["studio.synth.kick", "studio.synth.psybass", "studio.synth.proeq", "studio.synth.samplesynth", "studio.synth.fm"]);
 function require(ok: unknown, message: string): asserts ok { if (!ok) throw new Error(message); }
-export function compileProject(value: Project, catalogue: Catalogue, tailSeconds = 1, samplePaths: ReadonlyMap<string, string> = new Map()): PreparedPlan {
+export function compileProject(value: Project, catalogue: Catalogue, tailSeconds = 1, samplePaths: ReadonlyMap<string, string> = new Map(), streamed = new Set<string>()): PreparedPlan {
   const p = validateProject(value);
   require(Number.isFinite(tailSeconds) && tailSeconds >= 0 && tailSeconds <= 10, "Tail outside prototype bound");
   require(!p.connections.length, "Parameter cable delivery is not implemented yet");
@@ -39,13 +39,15 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
     if (!sourceEnabled(ordered[mixer])) continue;
     const media = p.media.find(item => item.id === clip.contentId)!;
     const percent = "audio" in clip ? clipStretch(clip.audio) : 100;
-    const path = samplePaths.get(playlistWavKey(media.sha256, percent));
+    const key = playlistWavKey(media.sha256, percent);
+    const path = samplePaths.get(key);
     require(path, `WAV missing for clip ${clip.id}`);
     const start = frameAt(clip.start), end = frameAt(clip.start + clip.duration);
     const sourceBpm = "audio" in clip ? clip.audio.sourceBpm : p.tempo[0].bpm;
     const sourceFrame = (tick: number) => Math.round(tick * 60 * 48000 / (PPQ * sourceBpm));
     const fades = "audio" in clip && "fades" in clip.audio ? clip.audio.fades : undefined;
     if (end > start) audio.push({ path, mixer, start, end, offset: sourceFrame(clip.offset),
+      ...(streamed.has(key) ? { streaming: true as const } : {}),
       ...(fades ? { fades: [sourceFrame(fades.in.offset), sourceFrame(fades.in.offset + fades.in.duration),
         sourceFrame(fades.out.offset), sourceFrame(fades.out.offset + fades.out.duration)] } : {}) });
   }
@@ -202,9 +204,10 @@ export function encodePlan(plan: PreparedPlan): string {
   const quote = (value: string) => JSON.stringify(value);
   const withSamples = plan.instances.some(instance => instance.samplePath !== undefined);
   const withAudio = Boolean(plan.audio?.length);
-  const withFades = Boolean(plan.audio?.some(clip => clip.fades));
+  const withStreaming = Boolean(plan.audio?.some(clip => clip.streaming));
+  const withFades = Boolean(plan.audio?.some(clip => clip.fades)) || withStreaming;
   const withRouting = withAudio || plan.mixers.some(m => m.route && (!m.route.dry || m.route.sends.length || m.route.inputDelay || m.route.outputDelay));
-  const version = withFades ? 5 : withAudio ? 4 : withRouting ? 3 : withSamples ? 2 : 1;
+  const version = withStreaming ? 6 : withFades ? 5 : withAudio ? 4 : withRouting ? 3 : withSamples ? 2 : 1;
   return [`FRACTAL_PLAN ${version} 48000 ${plan.frames} ${plan.instances.length} ${plan.mixers.length} ${plan.events.length}${withAudio ? ` ${plan.audio!.length}` : ""}`,
     ...plan.instances.map(x => `${quote(x.id)} ${quote(x.module)} ${x.mixer}${version >= 2 ? ` ${quote(x.samplePath ?? "")}` : ""}`),
     ...plan.mixers.map(m => {
@@ -215,5 +218,5 @@ export function encodePlan(plan: PreparedPlan): string {
         ...route.sends.flatMap(send => [send.output, send.gain, Number(send.pre), send.delay])].join(" ");
     }),
     ...plan.events.map(e => `${e.frame} ${e.instance} ${e.voice} ${quote(e.parameter)} ${e.value}`),
-    ...(plan.audio ?? []).map(clip => `${quote(clip.path)} ${clip.mixer} ${clip.start} ${clip.end} ${clip.offset}${withFades ? ` ${(clip.fades ?? [0, 0, 0, 0]).join(" ")}` : ""}`), ""].join("\n");
+    ...(plan.audio ?? []).map(clip => `${quote(clip.path)} ${clip.mixer} ${clip.start} ${clip.end} ${clip.offset}${withFades ? ` ${(clip.fades ?? [0, 0, 0, 0]).join(" ")}` : ""}${withStreaming ? ` ${Number(Boolean(clip.streaming))}` : ""}`), ""].join("\n");
 }

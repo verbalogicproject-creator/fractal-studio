@@ -16,7 +16,7 @@ struct Mixer {
 };
 struct Event { std::uint64_t frame; int instance, voice; std::string parameter; float value; };
 struct Fade { std::uint64_t start=0, end=0; };
-struct AudioClip { std::string path; int mixer; std::uint64_t start, end, offset; Fade fadeIn{}, fadeOut{}; };
+struct AudioClip { std::string path; int mixer; std::uint64_t start, end, offset; Fade fadeIn{}, fadeOut{}; bool streaming=false; };
 struct Plan { std::uint64_t frames; std::vector<Instance> instances; std::vector<Mixer> mixers; std::vector<Event> events; std::vector<AudioClip> audio{}; };
 Plan readPlan(const std::string& path);
 class Graph {
@@ -34,5 +34,7 @@ public:
   void rewind() noexcept;
   std::uint64_t position() const noexcept;
   std::uint64_t nonfinite() const noexcept;
+  std::uint64_t streamUnderruns() const noexcept;
+  bool waitForMedia(std::uint32_t count) const;
 };
 }

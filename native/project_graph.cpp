@@ -27,6 +27,7 @@
 #ifdef FRACTAL_SAMPLE_SYNTH
 #undef FAUSTCLASS
 #include "resident-sample.hpp"
+#include "project_stream.hpp"
 #endif
 
 #ifdef FRACTAL_MIX_EFFECTS
@@ -103,6 +104,7 @@ struct Buffer { std::array<float,quantum> left{},right{}; };
 #ifdef FRACTAL_SAMPLE_SYNTH
 struct PreparedClip {
   const PCM* pcm;
+  StreamedPcm* stream;
   int mixer;
   std::uint64_t start,end,offset;
   Fade fadeIn,fadeOut;
@@ -111,8 +113,27 @@ struct PreparedClip {
     if(frame>=fade.end)return 1;
     return float(frame-fade.start)/float(fade.end-fade.start);
   }
-  void mix(Buffer& buffer, std::uint64_t frame, std::uint64_t limit) const noexcept {
+  float gain(std::uint64_t position) const noexcept {
+    const auto gainIn=fadeIn.start<fadeIn.end?fadePosition(fadeIn,position):1.f;
+    const auto gainOut=fadeOut.start<fadeOut.end?1.f-fadePosition(fadeOut,position):1.f;
+    return gainIn*gainOut;
+  }
+  bool mix(Buffer& buffer, std::uint64_t frame, std::uint64_t limit) const noexcept {
     const auto last=std::min(limit,end);
+    if(stream){
+      const auto finish=std::min(last,start+stream->size());
+      const auto ready=std::min(finish,start+stream->ready());
+      const auto first=std::max(frame,start);
+      if(first>=finish)return true;
+      for(auto at=first;at<ready;++at){
+        const auto& stereo=stream->sample(at-start);
+        const auto amplitude=gain(at-start+offset);
+        buffer.left[at-frame]+=stereo[0]*amplitude;
+        buffer.right[at-frame]+=stereo[1]*amplitude;
+      }
+      stream->release(finish-start);
+      return ready==finish;
+    }
     for(auto f=std::max(frame,start);f<last;++f) {
       const auto position=f-start+offset;
       const auto source=position*pcm->rate;
@@ -124,12 +145,11 @@ struct PreparedClip {
         const auto a=pcm->audio[base+i], b=pcm->audio[base+next];
         return a+(b-a)*t;
       };
-      const auto gainIn=fadeIn.start<fadeIn.end?fadePosition(fadeIn,position):1.f;
-      const auto gainOut=fadeOut.start<fadeOut.end?1.f-fadePosition(fadeOut,position):1.f;
-      const auto gain=gainIn*gainOut;
-      buffer.left[f-frame]+=read(0)*gain;
-      buffer.right[f-frame]+=read(pcm->channels==2?pcm->frames:0)*gain;
+      const auto amplitude=gain(position);
+      buffer.left[f-frame]+=read(0)*amplitude;
+      buffer.right[f-frame]+=read(pcm->channels==2?pcm->frames:0)*amplitude;
     }
+    return true;
   }
 };
 #endif
@@ -169,7 +189,7 @@ Plan readPlan(const std::string& path) {
   std::ifstream in(path); require(bool(in),"Cannot open prepared plan");
   std::string magic; int version, rate; std::size_t ni,nm,ne,na=0; Plan p;
   require(bool(in>>magic>>version>>rate>>p.frames>>ni>>nm>>ne),"Malformed plan header");
-  require(magic=="FRACTAL_PLAN"&&(version>=1&&version<=5)&&rate==48000,"Unsupported native plan version/rate");
+  require(magic=="FRACTAL_PLAN"&&(version>=1&&version<=6)&&rate==48000,"Unsupported native plan version/rate");
   if(version>=4)require(bool(in>>na)&&na<=maxAudioClips,"Audio clip count bound exceeded");
   require(p.frames>0&&p.frames<=48000ull*60*30&&ni<=maxInstances&&nm>0&&nm<=maxMixers&&ne<=maxEvents,"Plan bounds exceeded");
   for(std::size_t i=0;i<ni;++i) { Instance x; require(bool(in>>std::quoted(x.id)>>std::quoted(x.module)>>x.mixer),"Malformed instance");if(version>=2)require(bool(in>>std::quoted(x.samplePath))&&x.samplePath.size()<4096,"Malformed resident path");p.instances.push_back(std::move(x)); }
@@ -198,6 +218,11 @@ Plan readPlan(const std::string& path) {
     require(bool(in>>std::quoted(clip.path)>>clip.mixer>>clip.start>>clip.end>>clip.offset),"Malformed audio clip");
     if(version>=5)require(bool(in>>clip.fadeIn.start>>clip.fadeIn.end>>clip.fadeOut.start>>clip.fadeOut.end),
       "Malformed audio fades");
+    if(version>=6){
+      int streaming=0;
+      require(bool(in>>streaming)&&(streaming==0||streaming==1),"Malformed audio streaming flag");
+      clip.streaming=streaming!=0;
+    }
     p.audio.push_back(std::move(clip));
   }
   std::string extra;require(!(in>>extra),"Trailing plan data");return p;
@@ -215,12 +240,13 @@ struct Graph::Impl {
   std::vector<PreparedClip> clips;
   std::vector<const PreparedClip*> activeClips;
   std::size_t nextClip=0;
+  MediaReadAhead mediaReadAhead;
 #endif
   std::vector<Node> nodes; std::vector<Mixer> mixers; std::vector<Buffer> buffers, sources;
   std::vector<Routing> routing;
   std::vector<Change> changes;
   std::size_t next=0; std::uint64_t frames=0,generated=0,consumed=0,bad=0;
-  std::atomic<std::uint64_t> published{0},publishedBad{0};
+  std::atomic<std::uint64_t> published{0},publishedBad{0},streamMisses{0};
   int available=0,offset=0,master=-1;
   Buffer output;
   explicit Impl(const Plan& p):mixers(p.mixers),buffers(p.mixers.size()),sources(p.mixers.size()),routing(p.mixers.size()),frames(p.frames) {
@@ -259,14 +285,22 @@ struct Graph::Impl {
     for(const auto& clip:p.audio) {
       require(clip.mixer>=0&&clip.mixer<int(mixers.size())&&clip.start<clip.end&&clip.end<=frames
         &&clip.offset<=48000ull*60*30&&!clip.path.empty()&&clip.path.size()<4096,"Invalid audio clip");
-      auto resource=clipPCM.find(clip.path);
-      if(resource==clipPCM.end())resource=clipPCM.emplace(clip.path,readPCM(clip.path,sampleBudget)).first;
+      const PCM* pcm=nullptr;
+      StreamedPcm* stream=nullptr;
+      if(clip.streaming)stream=&mediaReadAhead.add(clip.path,clip.offset,clip.end-clip.start);
+      else {
+        auto resource=clipPCM.find(clip.path);
+        if(resource==clipPCM.end())resource=clipPCM.emplace(clip.path,readPCM(clip.path,sampleBudget)).first;
+        pcm=&resource->second;
+      }
       const auto validFade=[](const Fade& fade){return fade.start<=fade.end&&fade.end<=48000ull*60*30+3000;};
       require(validFade(clip.fadeIn)&&validFade(clip.fadeOut),"Invalid audio fades");
-      clips.push_back({&resource->second,clip.mixer,clip.start,clip.end,clip.offset,clip.fadeIn,clip.fadeOut});
+      clips.push_back({pcm,stream,clip.mixer,clip.start,clip.end,clip.offset,clip.fadeIn,clip.fadeOut});
     }
     std::stable_sort(clips.begin(),clips.end(),[](const auto& a,const auto& b){return a.start<b.start;});
     activeClips.reserve(clips.size());
+    mediaReadAhead.start();
+    require(mediaReadAhead.wait(512),"Playlist disk read-ahead failed to start");
 #else
     require(p.audio.empty(),"Native Playlist audio support is unavailable");
 #endif
@@ -383,7 +417,7 @@ struct Graph::Impl {
     while(nextClip<clips.size()&&clips[nextClip].start<through)activeClips.push_back(&clips[nextClip++]);
     for(const auto* clip:activeClips) {
       auto& b=mixers[clip->mixer].inputDelay?sources[clip->mixer]:buffers[clip->mixer];
-      clip->mix(b,generated,through);
+      if(!clip->mix(b,generated,through))streamMisses.fetch_add(1,std::memory_order_relaxed);
     }
 #endif
     for(auto& node:nodes)if(node.instrument) {
@@ -484,12 +518,22 @@ void Graph::rewind() noexcept {
     for(auto& send:route.sends)send.rewind();
   }
 #ifdef FRACTAL_SAMPLE_SYNTH
-  s.activeClips.clear();s.nextClip=0;
+  s.activeClips.clear();s.nextClip=0;s.mediaReadAhead.rewind();
 #endif
   s.next=0;s.generated=0;s.consumed=0;s.bad=0;s.available=0;s.offset=0;
   s.head.store(0,std::memory_order_relaxed);s.tail.store(0,std::memory_order_relaxed);
   s.published.store(0,std::memory_order_release);s.publishedBad.store(0,std::memory_order_release);
+  s.streamMisses.store(0,std::memory_order_release);
 }
 std::uint64_t Graph::position()const noexcept{return impl_->published.load(std::memory_order_acquire);}
 std::uint64_t Graph::nonfinite()const noexcept{return impl_->publishedBad.load(std::memory_order_acquire);}
+std::uint64_t Graph::streamUnderruns()const noexcept{return impl_->streamMisses.load(std::memory_order_acquire);}
+bool Graph::waitForMedia(std::uint32_t count)const {
+#ifdef FRACTAL_SAMPLE_SYNTH
+  return impl_->mediaReadAhead.wait(count+quantum);
+#else
+  (void)count;
+  return true;
+#endif
+}
 }

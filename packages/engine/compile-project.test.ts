@@ -114,6 +114,11 @@ test("Playlist WAV follows the numbered strip and uses a bounded native audio pl
   assert.deepEqual(plan.audio, [{ path: "/prepared/fixture.f32", mixer: 0, start: 9931, end: 29793, offset: 6000 }]);
   assert.match(encodePlan(plan), /^FRACTAL_PLAN 4 48000 /);
   assert.match(encodePlan(plan), /"\/prepared\/fixture\.f32" 0 9931 29793 6000\n$/);
+  const streaming = compileProject(p, catalogue, 1, new Map([[hash, "/prepared/fixture.f32"]]), new Set([hash]));
+  assert.equal(streaming.audio?.[0]?.streaming, true);
+  assert.match(encodePlan(streaming), /^FRACTAL_PLAN 6 48000 .* 1\n/);
+  assert.match(encodePlan(streaming), /"\/prepared\/fixture\.f32" 0 9931 29793 6000 0 0 0 0 1\n$/);
+
 });
 
 test("FM Synth Pro preserves 8-voice allocation, oldest-voice stealing, and chorus parameter", async () => {

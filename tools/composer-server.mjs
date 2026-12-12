@@ -17,9 +17,9 @@ import { clipStretch } from "../packages/project/src/model.ts";
 import { prepareStretch } from "../packages/engine/playlist-stretch.ts";
 import { compileProject, encodePlan, playlistWavKey } from "../packages/engine/compile-project.ts";
 import { Context, commands, errorData } from "../packages/project/src/index.ts";
-import { collectResidentWav, encodeNativeResident, loadResidentWav } from "../packages/engine/resident-wav-store.ts";
+import { collectResidentWav, encodeNativeResident, loadResidentWav, writeNativeStream } from "../packages/engine/resident-wav-store.ts";
 import { encodeBundle, maxBundleBytes, missingSamples, openBundle } from "../packages/engine/composition-bundle.ts";
-import { maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
+import { maxPlaylistWavSeconds, maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
 import { encode, decode, loadProject, saveProject } from "../packages/project/src/persistence.ts";
 import { createModuleAuthority, initialState, toNormalized } from "../../module-sdk/src/index.ts";
 
@@ -98,48 +98,51 @@ class Native {
 async function getNative() { native ??= new Native(); await native.ready; return native; }
 const residentDirectory = resolve(data, "media");
 async function withPreparedProject(project, work) {
-  const load = async hash => {
+  const load = async (hash, seconds = 30) => {
     const media = project.media.find(item => item.sha256 === hash && item.path === `media/${hash}.wav`);
     if (!media || media.availability !== "available") throw new Error("Sample reference is missing from the project");
-    return loadResidentWav(residentDirectory, hash);
+    return loadResidentWav(residentDirectory, hash, seconds);
   };
   const prepared = await prepareKickClicks(project, definitions, load);
   const folder = await mkdtemp(resolve(tmpdir(), "fractal-project-prepared-"));
   try {
     const paths = new Map();
     let budget = 6 * 1024 * 1024;
-    const media = new Map();
+    const media = new Map(), streamed = new Set();
     for (const { instrument } of prepared.project.sources) if (instrument.moduleId === "studio.synth.samplesynth") {
       const hash = instrument.state.sampleSha256;
-      media.set(hash, { hash, percent: 100 });
+      media.set(hash, { hash, percent: 100, instrument: true });
     }
     for (const clip of prepared.project.placements) if (clip.kind === "audio") {
       const hash = prepared.project.media.find(item => item.id === clip.contentId).sha256;
       const percent = "audio" in clip ? clipStretch(clip.audio) : 100;
-      media.set(playlistWavKey(hash, percent), { hash, percent });
+      const key = playlistWavKey(hash, percent);
+      if (!media.has(key)) media.set(key, { hash, percent, instrument: false });
     }
-    const raw = new Map();
-    for (const [key, { hash, percent }] of media) {
-      let sample = raw.get(hash);
-      if (!sample) {
-        sample = prepared.derived.get(hash) ?? await load(hash);
-        raw.set(hash, sample);
-      }
+    for (const [key, { hash, percent, instrument }] of media) {
+      const limit = instrument ? 30 : maxPlaylistWavSeconds;
+      let sample = prepared.derived.get(hash) ?? await load(hash, limit);
+      const path = resolve(folder, `${key}.f32`);
       if (percent !== 100) {
         if (!stretch) throw new Error("Playlist stretch backend is unavailable");
         sample = stretch(sample, percent, budget);
       }
-      budget -= sample.frames * sample.channels.length;
-      if (budget < 0) throw new Error("Resident sample graph memory bound exceeded");
-      const path = resolve(folder, `${key}.f32`);
-      await writeFile(path, encodeNativeResident(sample), { flag: "wx" });
+      const values = sample.frames * sample.channels.length;
+      if (!instrument && percent === 100 && (sample.frames > sample.rate * 30 || values > Math.min(budget, 3 * 1024 * 1024))) {
+        await writeNativeStream(path, sample);
+        streamed.add(key);
+      } else {
+        budget -= values;
+        if (budget < 0) throw new Error("Resident sample graph memory bound exceeded");
+        await writeFile(path, encodeNativeResident(sample), { flag: "wx" });
+      }
       paths.set(key, path);
     }
     const inserts = prepared.project.mixers.flatMap(mixer => mixer.inserts);
     const tail = inserts.some(fx => fx.moduleId === "studio.synth.space3d") ? 10
       : inserts.some(fx => fx.moduleId === "studio.synth.delay") ? 6
       : prepared.project.sources.some(source => source.instrument.moduleId === "studio.synth.fm") ? 4 : 1;
-    return await work(compileProject(prepared.project, catalogue, tail, paths), folder, prepared.maxClickFrames);
+    return await work(compileProject(prepared.project, catalogue, tail, paths, streamed), folder, prepared.maxClickFrames);
   } finally { await rm(folder, { recursive: true, force: true }); }
 }
 async function prepare(frame = 0, loopEnd = undefined) {
@@ -287,7 +290,7 @@ async function handle(request, response) {
     if (!project.media.some(item => item.sha256 === hash && audioMedia.has(item.id))) {
       return json(response, 404, { message: "Playlist WAV unavailable" });
     }
-    const { frames, channels } = await loadResidentWav(residentDirectory, hash);
+    const { frames, channels } = await loadResidentWav(residentDirectory, hash, maxPlaylistWavSeconds);
     const bins = Math.min(frames, 192);
     const peaks = Array.from({ length: bins }, (_, bin) => {
       const start = Math.floor(bin * frames / bins), end = Math.floor((bin + 1) * frames / bins);
@@ -314,9 +317,7 @@ async function handle(request, response) {
       if (!name || revision !== project.revision || !Number.isSafeInteger(start) || start < 0 || start >= project.end ||
           !project.mixers.some(item => item.id === mixerId)) throw new Error("Playlist position or FX strip is unavailable");
       const bytes = await readBody(request, maxResidentWavBytes);
-      const { filename, sample } = await collectResidentWav(residentDirectory, bytes, prepared => {
-        if (prepared.frames * prepared.channels.length > 3 * 1024 * 1024) throw new Error("WAV exceeds the native sample bounds");
-      });
+      const { filename, sample } = await collectResidentWav(residentDirectory, bytes, undefined, maxPlaylistWavSeconds);
       const sourceBpm = project.tempo.findLast(item => item.tick <= start).bpm;
       const sourceLength = Math.max(1, Math.ceil(sample.frames / sample.rate * sourceBpm * project.ppq / 60));
       const mediaPath = `media/${filename}`, previous = project.media.find(item => item.path === mediaPath);
@@ -384,7 +385,7 @@ async function handle(request, response) {
       const bytes = await readBody(request, maxResidentWavBytes);
       await collectResidentWav(residentDirectory, bytes, sample => {
         if (!project.media.some(item => item.path === `media/${sample.sha256}.wav`)) throw new Error("This WAV does not match any sample in the open project");
-      });
+      }, maxPlaylistWavSeconds);
       const missing = await missingSamples(project, residentDirectory);
       warning = missing.length ? `${missing.length} project sample(s) still missing` : "";
       return json(response, 200, { missing });
@@ -487,7 +488,10 @@ async function handle(request, response) {
         if (native) nativeStatus = await native.send(input.action);
       }
       else throw new Error("Unknown transport action");
-      if (nativeStatus.playing && (nativeStatus.frame >= planFrames || nativeStatus.loopUnderruns > 0)) nativeStatus = await native.send("pause");
+      if (nativeStatus.playing && (nativeStatus.frame >= planFrames || nativeStatus.loopUnderruns > 0 || nativeStatus.streamUnderruns > 0)) {
+        if (nativeStatus.streamUnderruns > 0) warning = "Playlist disk read-ahead ran out. Playback paused.";
+        nativeStatus = await native.send("pause");
+      }
       return json(response, 200, nativeStatus);
     }
     if (request.url === "/api/save") { await persist(); return json(response, 200, { saved: true }); }

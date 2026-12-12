@@ -12,25 +12,29 @@
 #include <thread>
 
 namespace {
-void advance(fractal::project::Graph& graph, std::uint64_t frame, const std::stop_token* stop=nullptr) {
+bool advance(fractal::project::Graph& graph, std::uint64_t frame, const std::stop_token* stop=nullptr) {
   std::array<float,512> silence{};
-  while(graph.position()<frame&&(!stop||!stop->stop_requested()))
-    graph.process(silence.data(),std::uint32_t(std::min<std::uint64_t>(256,frame-graph.position())));
+  while(graph.position()<frame&&(!stop||!stop->stop_requested())){
+    const auto count=std::uint32_t(std::min<std::uint64_t>(256,frame-graph.position()));
+    if(!graph.waitForMedia(count))return false;
+    graph.process(silence.data(),count);
+  }
+  return graph.position()==frame;
 }
 class RangeLoop {
   const std::uint64_t start, end;
   std::array<std::unique_ptr<fractal::project::Graph>,2> graphs;
   std::atomic<int> ready{1}, retired{-1};
   int active=0;
-  std::uint64_t priorBad=0;
-  std::atomic<std::uint64_t> frame, failures{0}, publishedBad{0};
+  std::uint64_t priorBad=0, priorStreamMisses=0;
+  std::atomic<std::uint64_t> frame, failures{0}, publishedBad{0}, publishedStreamMisses{0};
   std::jthread refill;
 public:
   RangeLoop(const fractal::project::Plan& plan, std::uint64_t first, std::uint64_t finish)
     : start(first),end(finish),frame(first) {
     for(auto& graph:graphs) {
       graph=std::make_unique<fractal::project::Graph>(plan);
-      advance(*graph,start);
+      if(!advance(*graph,start))throw std::runtime_error("Playlist disk pre-roll failed");
     }
     refill=std::jthread([this](std::stop_token stopping) {
       while(!stopping.stop_requested()) {
@@ -38,7 +42,7 @@ public:
         if(slot<0){std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}
         auto& graph=*graphs[std::size_t(slot)];
         graph.rewind();
-        advance(graph,start,&stopping);
+        if(!advance(graph,start,&stopping)||!graph.waitForMedia(512))continue;
         if(!stopping.stop_requested())ready.store(slot,std::memory_order_release);
       }
     });
@@ -54,6 +58,7 @@ public:
           break;
         }
         priorBad+=graph.nonfinite();
+        priorStreamMisses+=graph.streamUnderruns();
         retired.store(active,std::memory_order_release);
         active=next;
         continue;
@@ -66,10 +71,12 @@ public:
     const auto& graph=*graphs[std::size_t(active)];
     frame.store(graph.position(),std::memory_order_release);
     publishedBad.store(priorBad+graph.nonfinite(),std::memory_order_release);
+    publishedStreamMisses.store(priorStreamMisses+graph.streamUnderruns(),std::memory_order_release);
   }
   std::uint64_t position() const {return frame.load(std::memory_order_acquire);}
   std::uint64_t underruns() const {return failures.load(std::memory_order_acquire);}
   std::uint64_t nonfinite() const {return publishedBad.load(std::memory_order_acquire);}
+  std::uint64_t streamUnderruns() const {return publishedStreamMisses.load(std::memory_order_acquire);}
 };
 struct Session {
   fractal::project::Graph* graph=nullptr;
@@ -92,11 +99,11 @@ void render(const fractal::project::Plan& plan,const std::string& path,std::uint
   if(std::filesystem::exists(path))throw std::runtime_error("Refusing existing render destination");
   fractal::project::Graph graph(plan);std::ofstream out(path,std::ios::binary);if(!out)throw std::runtime_error("Cannot create render");
   // IEEE float WAV preserves mix intent; the device output guard is separately reported.
-  advance(graph,first);
+  if(!advance(graph,first))throw std::runtime_error("Playlist disk pre-roll failed");
   const auto bytes=std::uint32_t((end-first)*8);out.write("RIFF",4);u32(out,36+bytes);out.write("WAVEfmt ",8);u32(out,16);u16(out,3);u16(out,2);u32(out,48000);u32(out,48000*8);u16(out,8);u16(out,32);out.write("data",4);u32(out,bytes);
   std::array<float,512> buffer{};float peak=0;auto start=std::chrono::steady_clock::now();
-  for(std::uint64_t at=first;at<end;){auto n=std::uint32_t(std::min<std::uint64_t>(256,end-at));graph.process(buffer.data(),n);for(std::size_t i=0;i<n*2;i++)peak=std::max(peak,std::abs(buffer[i]));out.write(reinterpret_cast<const char*>(buffer.data()),n*8);at+=n;}
-  out.close();if(!out||graph.nonfinite())throw std::runtime_error("Render failed/nonfinite output");
+  for(std::uint64_t at=first;at<end;){auto n=std::uint32_t(std::min<std::uint64_t>(256,end-at));if(!graph.waitForMedia(n))throw std::runtime_error("Playlist disk read-ahead failed");graph.process(buffer.data(),n);for(std::size_t i=0;i<n*2;i++)peak=std::max(peak,std::abs(buffer[i]));out.write(reinterpret_cast<const char*>(buffer.data()),n*8);at+=n;}
+  out.close();if(!out||graph.nonfinite()||graph.streamUnderruns())throw std::runtime_error("Render failed/nonfinite output");
   std::cout<<"{\"rendered\":true,\"frames\":"<<(end-first)<<",\"peak\":"<<peak<<",\"renderSeconds\":"<<std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count()<<",\"qualified\":false}\n";
 }
 }
@@ -138,7 +145,7 @@ int main(int argc,char** argv)try {
           stop(); session.graph=nullptr; graph.reset(); loop=std::move(next); session.loop=loop.get();
         } else {
           auto next=std::make_unique<fractal::project::Graph>(plan);
-          advance(*next,frame);
+          if(!advance(*next,frame)||!next->waitForMedia(512))throw std::runtime_error("Playlist disk pre-roll failed");
           stop(); session.loop=nullptr; loop.reset(); graph=std::move(next); session.graph=graph.get();
         }
       } else if(verb=="params"||verb=="touch"||verb=="release") {
@@ -153,7 +160,7 @@ int main(int argc,char** argv)try {
       else if(verb=="pause"||verb=="stop")stop();
       else if(verb=="quit"){stop();std::cout<<"{\"ok\":true}"<<std::endl;break;}
       else if(verb!="status")throw std::invalid_argument("Unknown transport action");
-      std::cout<<"{\"ok\":true,\"playing\":"<<(playing?"true":"false")<<",\"frame\":"<<(loop?loop->position():graph?graph->position():0)<<",\"callbacks\":"<<session.calls.load()<<",\"overBudget\":"<<session.overBudget.load()<<",\"maxCallbackNs\":"<<session.maxNs.load()<<",\"clippedSamples\":"<<session.clipped.load()<<",\"nonfinite\":"<<(loop?loop->nonfinite():graph?graph->nonfinite():0)<<",\"looping\":"<<(loop?"true":"false")<<",\"loopUnderruns\":"<<(loop?loop->underruns():0)<<",\"qualified\":false}"<<std::endl;
+      std::cout<<"{\"ok\":true,\"playing\":"<<(playing?"true":"false")<<",\"frame\":"<<(loop?loop->position():graph?graph->position():0)<<",\"callbacks\":"<<session.calls.load()<<",\"overBudget\":"<<session.overBudget.load()<<",\"maxCallbackNs\":"<<session.maxNs.load()<<",\"clippedSamples\":"<<session.clipped.load()<<",\"nonfinite\":"<<(loop?loop->nonfinite():graph?graph->nonfinite():0)<<",\"looping\":"<<(loop?"true":"false")<<",\"loopUnderruns\":"<<(loop?loop->underruns():0)<<",\"streamUnderruns\":"<<(loop?loop->streamUnderruns():graph?graph->streamUnderruns():0)<<",\"qualified\":false}"<<std::endl;
     }catch(const std::exception& error){std::cerr<<error.what()<<'\n';std::cout<<"{\"ok\":false,\"message\":\"Native action refused; see host log\"}"<<std::endl;}
   }
   stop();ma_device_uninit(&device);ma_context_uninit(&context);return 0;

@@ -1,4 +1,11 @@
-# A19 FM Synth Pro trial
+# A19 longer arrangement milestone
+
+The Linux implementation is available at [port 5232](http://127.0.0.1:5232).
+The 32-bar demo combines streamed WAV audio, pitch-preserving stretch and
+numbered FX routes. See the [implementation and test limits](docs/a19-disk-streaming.md).
+The [MCP proposal](docs/mcp-control-proposal.md) is ready for owner discussion.
+
+## A19 FM Synth Pro trial
 
 [Port 5216](http://127.0.0.1:5216) runs the 16-bar demo with two FM Synth Pro
 instruments alongside the existing numbered FX strips, Playlist WAVs and

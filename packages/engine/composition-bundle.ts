@@ -2,7 +2,7 @@ import { decode, encode } from "../project/src/persistence.ts";
 import type { Application } from "../project/src/application.ts";
 import type { Project } from "../project/src/model.ts";
 import { collectResidentWav, readResidentWav } from "./resident-wav-store.ts";
-import { maxResidentWavBytes, prepareResidentWav } from "./resident-wav.ts";
+import { maxPlaylistWavSeconds, maxResidentWavBytes, prepareResidentWav } from "./resident-wav.ts";
 
 const maxCollectedMediaBytes = 32 * 1024 * 1024;
 export const maxBundleBytes = 48 * 1024 * 1024;
@@ -19,7 +19,7 @@ export async function encodeBundle(app: Application, directory: string) {
   const samples: Record<string, string> = {};
   let size = 0;
   for (const hash of mediaKeys(app.snapshot())) {
-    const { bytes } = await readResidentWav(directory, hash);
+    const { bytes } = await readResidentWav(directory, hash, maxPlaylistWavSeconds);
     if ((size += bytes.length) > maxCollectedMediaBytes) throw new Error("Collected media exceeds the 32 MiB project bundle limit");
     samples[hash] = bytes.toString("base64");
   }
@@ -38,17 +38,17 @@ export async function openBundle(text: string, directory: string) {
     if (!wanted.has(hash) || typeof content !== "string" || content.length > Math.ceil(maxResidentWavBytes / 3) * 4) throw new Error("Unknown bundled sample or invalid sample length");
     const bytes = Buffer.from(content, "base64");
     if (bytes.toString("base64") !== content || (size += bytes.length) > maxCollectedMediaBytes) throw new Error("Bundled sample exceeds the byte limit or is corrupt");
-    prepareResidentWav(bytes, hash);
+    prepareResidentWav(bytes, hash, maxPlaylistWavSeconds);
     return bytes;
   });
-  for (const bytes of verified) await collectResidentWav(directory, bytes);
+  for (const bytes of verified) await collectResidentWav(directory, bytes, undefined, maxPlaylistWavSeconds);
   return candidate;
 }
 
 export async function missingSamples(project: Project, directory: string) {
   const missing: string[] = [];
   for (const hash of mediaKeys(project)) {
-    try { await readResidentWav(directory, hash); }
+    try { await readResidentWav(directory, hash, maxPlaylistWavSeconds); }
     catch { missing.push(hash); }
   }
   return missing;
