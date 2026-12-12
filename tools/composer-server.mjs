@@ -13,7 +13,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { parseArgs } from "node:util";
 import { createStarter } from "../packages/engine/starter.ts";
 import { defaultKickClick, prepareKickClicks } from "../packages/engine/kick-click.ts";
-import { automationGrid, frameAtTick, replaceTouch, tickAtFrame } from "../packages/engine/automation.ts";
+import { automationGrid, frameAtTick, replaceTouch, splitAutomationPoint, tickAtFrame } from "../packages/engine/automation.ts";
 import { barAt, meterSegments } from "../packages/engine/musical-grid.ts";
 import { createComposerMcp } from "./composer-mcp-bridge.ts";
 import { MAX_FRAME_BYTES } from "../packages/project/src/mcp.ts";
@@ -44,6 +44,7 @@ if (values.fm) {
   }));
 }
 let { app, catalogue } = await createStarter(definitions);
+let nativeProjectId;
 let diskRevisions = new Map(), warning = "", preparedRevision = -1, native = null, nativeStatus = { playing: false, frame: 0, callbacks: 0 }, planFrames = 0, outputLatency = 0;
 try {
   const marker = JSON.parse(await readFile(resolve(data, "current.json"), "utf8"));
@@ -170,6 +171,7 @@ async function prepare(frame = 0, loopEnd = undefined) {
     // Positioned playback can pre-roll two complete DSP graphs for a loop.
     nativeStatus = await (await getNative()).send(command, frame ? 60000 : undefined);
     outputLatency = latency;
+    nativeProjectId = project.id;
     preparedRevision = project.revision;
     planFrames = plan.frames;
   });
@@ -293,6 +295,7 @@ async function switchProject(candidate) {
   if (diskRevisions.get(previous.id) !== previous.revision) await persist();
   app = candidate;
   preparedRevision = -1;
+  nativeProjectId = undefined;
   try { await persist(); } catch (error) { warning = `Opened in memory: ${error.message}`; }
   register();
   if (missing.length) warning = `${missing.length} project sample(s) missing. Locate the original WAVs or open a collected copy.`;
@@ -476,6 +479,67 @@ async function readMcpInbox(file, extension, maxBytes) {
   } finally { await input.close(); }
 }
 
+async function setPointAtPlayhead(input, human = true) {
+  const project = app.snapshot();
+  const { projectId, expectedRevision, instanceId, parameterId, key } = input;
+  if (project.id !== projectId || project.revision !== expectedRevision) throw new Error("Refresh the active Composer revision");
+  const instances = [...project.sources.map(source => source.instrument), ...project.mixers.flatMap(mixer => mixer.inserts)];
+  const instance = instances.find(item => item.id === instanceId);
+  const definition = definitions.find(item => item.id === instance?.moduleId);
+  if (!instance || !definition || instance.state?.kickCurves && !curveUsesControl(parameterId)) throw new Error("Automation target is unavailable");
+  const baseValue = id => {
+    const spec = definition.parameters.find(item => item.id === id && item.automation && item.owner !== "host");
+    if (!spec) throw new Error("This parameter cannot be automated");
+    return toNormalized(spec, instance.state.params[id]);
+  };
+  const value = baseValue(parameterId);
+  const status = nativeProjectId === project.id ? await transport({ action: "status" }) : { tick: 0 };
+  const tick = Math.min(status.tick, project.end - 1);
+  const clips = project.placements.filter(clip => clip.kind === "automation").flatMap(clip => {
+    const curve = project.automation.find(item => item.id === clip.contentId);
+    const axis = curve.targets.findIndex(target => target.instanceId === instanceId && target.parameterId === parameterId);
+    return axis === -1 ? [] : [{ clip, curve, axis }];
+  });
+  const existing = clips.find(({ clip }) => tick >= clip.start && tick < clip.start + clip.duration);
+  let placementId;
+  let edits;
+  if (existing) {
+    const { clip, curve, axis } = existing;
+    placementId = clip.id;
+    const local = clip.offset + tick - clip.start;
+    const fallback = curve.targets.map(target => {
+      const module = instances.find(item => item.id === target.instanceId);
+      const spec = definitions.find(item => item.id === module?.moduleId)?.parameters.find(item => item.id === target.parameterId);
+      return spec && module ? toNormalized(spec, module.state.params[target.parameterId]) : 0;
+    });
+    const points = splitAutomationPoint(curve.points, local, fallback);
+    edits = [];
+    let automationId = curve.id;
+    if (project.placements.some(item => item.kind === "automation" && item.contentId === curve.id && item.id !== clip.id)) {
+      automationId = `automation-${randomUUID()}`;
+      edits.push({ type: "automation.make_unique", args: { placementId: clip.id, automationId } });
+    }
+    edits.push({ type: "automation.points", args: { automationId, points: points.map(point => point.tick === local
+      ? { ...point, values: point.values.map((previous, index) => index === axis ? value : previous) } : point) } });
+  } else {
+    const bar = barAt(project.meter, tick);
+    const start = clips.reduce((bound, { clip }) => clip.start + clip.duration <= tick ? Math.max(bound, clip.start + clip.duration) : bound, bar.start);
+    const end = clips.reduce((bound, { clip }) => clip.start > tick ? Math.min(bound, clip.start) : bound, Math.min(bar.end, project.end));
+    const duration = end - start, contentId = `automation-${randomUUID()}`;
+    placementId = `clip-${randomUUID()}`;
+    const laneId = clips[0]?.clip.laneId ?? `lane-${randomUUID()}`;
+    const sourceName = project.sources.find(source => source.instrument.id === instanceId)?.name ?? definition.id;
+    const name = `${sourceName} · ${definition.parameters.find(item => item.id === parameterId).name}`.slice(0, 256);
+    edits = clips.length ? [] : [{ type: "lane.add", args: { id: laneId, name } }];
+    edits.push({ type: "automation.add", args: { id: contentId, name, length: duration, mode: "read",
+      targets: [{ instanceId, parameterId }], points: [...new Set([0, tick - start, duration])].map(tick => ({ tick, values: [value] })) } },
+    { type: "placement.add", args: { id: placementId, kind: "automation", contentId, laneId, start, duration, offset: 0 } });
+  }
+  const receipt = await executeCommand({ projectId, expectedRevision, key, operation: "edit", label: "Set automation point at playhead", commands: edits }, false, human);
+  return { ...receipt, placementId, tick };
+}
+
+const pointAtPlayhead = object({ projectId: id, expectedRevision: num(0, Number.MAX_SAFE_INTEGER, true), key: id, instanceId: id, parameterId: id });
 function composerTools() {
   const current = () => app.snapshot();
   const range = object({ start: tick, end: tick });
@@ -523,6 +587,8 @@ function composerTools() {
       object({ action: choice("play", "seek"), tick }),
       object({ action: choice("loop"), tick, end: tick }),
     ), transport),
+    tool("automation.point_at_playhead", "Write a module control's base value into the automation clip at the live playhead. Keep linked repeats unchanged and create a clip if needed.",
+      pointAtPlayhead, input => setPointAtPlayhead(input, false)),
     tool("clip", "Select a Playlist clip's exact range, loop it, export it, or open an audio clip's assigned FX strip.",
       object({ ...expectation, placementId: id, action: choice("select", "loop", "export", "open_fx") }), async input => {
         const p = current();
@@ -737,6 +803,7 @@ async function handle(request, response) {
       } finally { await rm(folder, { recursive: true, force: true }); }
       });
     }
+    if (request.url === "/api/automation-point-at-playhead") return json(response, 200, await setPointAtPlayhead(pointAtPlayhead.parse(input)));
     if (request.url === "/api/command") return json(response, 200, await executeCommand(input));
     if (request.url === "/api/transport") return json(response, 200, await transport(input));
     if (request.url === "/api/export") return json(response, 200, await exportWav(input));

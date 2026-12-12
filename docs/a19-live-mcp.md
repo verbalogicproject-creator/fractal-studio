@@ -31,6 +31,13 @@ Use `fractal.execute` with `loop.set` to save a loop, `pattern.add` and
 A transport Play without an explicit tick starts at the saved loop when enabled.
 An explicit tick plays from that position. Both use the same native renderer.
 
+The newer build also accepts `pattern.notes.edit` and `pattern.notes.add` to
+apply whole note groups, and an outgoing `interpolation: "hold"` on
+`automation.points`. Call `fractal.live.automation.point_at_playhead` to write one
+module parameter's base value into the clip at the current transport position.
+That action creates a clip or forks a linked placement when needed, in one
+undo step.
+
 The first joined test extended Break, created an FM part on FX 12, added
 filter automation and exported the selection. The agent's edit appeared in
 the browser, GUI Undo removed it, and an agent read picked up a later GUI

@@ -12,11 +12,13 @@ export const noteSchema = object({ id, sourceId: id, start: tick, duration, pitc
 export const sourceSchema = object({ id, name: str(), mixerId: id, instrument: moduleSchema });
 export const patternSchema = object({ id, name: str(), length: duration, notes: array(noteSchema) });
 export const targetSchema = object({ instanceId: id, parameterId: id });
+const pointFields = { tick, values: array(num(0, 1), 2) };
 export const automationPointSchema = union(
-  object({ tick, values: array(num(0, 1), 2), tension: num(-1, 1) }),
-  object({ tick, values: array(num(0, 1), 2) }),
+  object({ ...pointFields, interpolation: choice("hold") }),
+  object({ ...pointFields, tension: num(-1, 1) }),
+  object(pointFields),
 );
-export type AutomationPoint = { tick: number; values: number[]; tension?: number };
+export type AutomationPoint = { tick: number; values: number[]; tension?: number; interpolation?: "hold" };
 export const automationSchema = object({
   id, name: str(), length: duration, mode: choice("read", "touch"),
   targets: array(targetSchema, 2),

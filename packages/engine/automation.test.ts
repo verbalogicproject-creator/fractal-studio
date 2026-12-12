@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { automationPointSchema } from "../project/src/model.ts";
-import { curveValue, replaceTouch } from "./automation.ts";
+import { curveValue, replaceTouch, splitAutomationPoint } from "./automation.ts";
 import { barAt, gridMarks, snapTick } from "./musical-grid.ts";
 
 test("curve points preserve old linear data and play outgoing tension on both axes", () => {
@@ -31,4 +31,14 @@ test("the time ruler and snapping follow the project meter at a clip offset", ()
   assert.deepEqual(barAt(meter, 7680), { number: 3, start: 7680, end: 10560 });
   assert.deepEqual(gridMarks(meter, 7900, 12000, "bar").map(m => [m.tick, m.bar]), [[10560, 4]]);
   assert.equal(snapTick(meter, 8550, 4), 8640);
+});
+
+test("holding then splitting a segment preserves the value and exact jump on both axes", () => {
+  const held = [{ tick: 0, values: [.2, .3], interpolation: "hold" as const }, { tick: 95, values: [.8, .9] }];
+  assert.deepEqual(automationPointSchema.parse(held[0]), held[0]);
+  assert.deepEqual(curveValue(held, 94, []), [.2, .3]);
+  assert.deepEqual(curveValue(held, 95, []), [.8, .9]);
+  const split = splitAutomationPoint(held, 32, []);
+  assert.equal(split[1].interpolation, "hold");
+  for (const tick of [0, 31, 32, 60, 94, 95]) assert.deepEqual(curveValue(split, tick, []), curveValue(held, tick, []));
 });

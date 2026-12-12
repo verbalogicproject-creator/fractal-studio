@@ -25,6 +25,7 @@ const mixer = union(
   object({ ...mixerFields, fxChannel: num(1, MAX_FX_CHANNEL, true) }),
   object(mixerFields),
 );
+const noteEdit = { noteId: id, start: tick, duration, pitch: num(0, 127, true), velocity: num(0, 1) };
 const duplicateSound = {
   sourceId: id, newSourceId: id, newMixerId: id, instrumentId: id,
   insertIds: array(id, 64), sendIds: array(id, 64), connectionIds: array(id),
@@ -137,7 +138,19 @@ export const commands = {
   }),
   "pattern.add": define("Create note content; notes reference independent sources", patternSchema, "project", null, (p, a) => add(p.patterns, a)),
   "note.add": define("Create note at any MIDI pitch with explicit timing/velocity", object({ patternId: id, note: noteSchema }), "pattern", "patternId", (p, a) => add(find(p.patterns, a.patternId).notes, a.note)),
-  "note.edit": define("Edit note pitch, timing and velocity without changing identity/source", object({ noteId: id, start: tick, duration, pitch: num(0, 127, true), velocity: num(0, 1) }), "note", "noteId", (p, a) => {
+  "pattern.notes.add": define("Paste a set of notes into one pattern", object({ patternId: id, notes: array(noteSchema) }), "pattern", "patternId", (p, a) => {
+    const notes = find(p.patterns, a.patternId).notes;
+    // Whole-project validation checks unique note identities, sources and bounds.
+    notes.push(...a.notes);
+  }),
+  "pattern.notes.edit": define("Set pitch, timing and velocity for a selection in one pattern", object({ patternId: id, notes: array(object(noteEdit)) }), "pattern", "patternId", (p, a) => {
+    if (!a.notes.length || new Set(a.notes.map(note => note.noteId)).size !== a.notes.length) fail("INVALID", "Selection requires distinct notes");
+    const notes = new Map(find(p.patterns, a.patternId).notes.map(note => [note.id, note]));
+    for (const { noteId, ...values } of a.notes) {
+      Object.assign(notes.get(noteId) ?? fail("MISSING", `Note not found in pattern: ${noteId}`), values);
+    }
+  }),
+  "note.edit": define("Edit note pitch, timing and velocity without changing identity/source", object(noteEdit), "note", "noteId", (p, a) => {
     const { noteId, ...values } = a;
     Object.assign(find(p.patterns.flatMap(x => x.notes), noteId), values);
   }),

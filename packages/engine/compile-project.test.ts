@@ -164,3 +164,17 @@ test("Playlist stretch selects the prepared variant and keeps the existing FX st
   if ("audio" in project.placements.at(-1)!) project.placements.at(-1)!.duration = 1441;
   assert.throws(() => compileProject(project, catalogue), /exceeds its source/);
 });
+
+test("native automation applies a held value through the tick before a non-grid jump", async () => {
+  const { app, catalogue } = await fixture(), project = app.snapshot();
+  project.tempo = [{ tick: 0, bpm: 120 }];
+  project.automation = [{ id: "hold", name: "Held bass cutoff", length: 24, mode: "read",
+    targets: [{ instanceId: "bassDSP", parameterId: "cutoff" }],
+    points: [{ tick: 0, values: [0], interpolation: "hold" }, { tick: 13, values: [1] }] }];
+  project.placements.push({ id: "heldClip", kind: "automation", laneId: "lane", contentId: "hold", start: 16, offset: 0, duration: 24 });
+  const events = compileProject(project, catalogue).events.filter(event => event.parameter === "cutoff");
+  const value = (tick: number) => events.find(event => event.frame === tick * 25)?.value;
+  assert.equal(value(16), value(28));
+  assert.notEqual(value(28), value(29));
+  assert.equal(value(29), value(32));
+});

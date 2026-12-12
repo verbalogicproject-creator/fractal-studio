@@ -44,10 +44,18 @@ export function automationPaths(points: readonly AutomationPoint[], offset: numb
   const end = offset + duration;
   const ticks = new Set<number>([offset, end, ...points.filter(point => point.tick > offset && point.tick < end).map(point => point.tick)]);
   for (let i = 1; i < pixels; i++) ticks.add(offset + duration * i / pixels);
-  const values = [...ticks].sort((a, b) => a - b).map(tick => ({
-    x: (tick - offset) / duration * 1000,
-    values: curveValue(points, tick, Array(axes).fill(0)),
+  const held = new Map(points.flatMap((point, index) => {
+    const right = points[index + 1];
+    return point.interpolation === "hold" && right && right.tick > offset && right.tick <= end ? [[right.tick, point.values] as const] : [];
   }));
+  for (const tick of held.keys()) ticks.add(tick);
+  const fallback = Array(axes).fill(0);
+  const values = [...ticks].sort((a, b) => a - b).flatMap(tick => {
+    const x = (tick - offset) / duration * 1000;
+    const step = held.get(tick);
+    const next = { x, values: curveValue(points, tick, fallback) };
+    return step ? [{ x, values: step }, next] : [next];
+  });
   return Array.from({ length: axes }, (_, axis) =>
     values.map(({ x, values }, i) => `${i ? "L" : "M"}${x.toFixed(2)} ${((1 - values[axis]) * 100).toFixed(2)}`).join(" "));
 }

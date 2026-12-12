@@ -25,7 +25,8 @@ export function tickAtFrame(tempo: Project["tempo"], frame: number, endTick: num
 type Point = AutomationPoint;
 
 function withTension(point: Point, tension = 0): Point {
-  return tension === 0 ? { tick: point.tick, values: point.values } : { ...point, tension };
+  const { tick, values } = point;
+  return tension === 0 ? { tick, values } : { tick, values, tension };
 }
 
 // The exponential segment can be split at any tick by scaling its tension
@@ -36,7 +37,11 @@ export function splitAutomationPoint(points: readonly Point[], tick: number, fal
   const point: Point = { tick, values: curveValue(points, tick, fallback) };
   if (right === 0) return [point, ...points];
   if (right < 0) return [...points, point];
-  const left = points[right - 1], tension = left.tension ?? 0;
+  const left = points[right - 1];
+  if (left.interpolation === "hold") {
+    return [...points.slice(0, right), { ...point, interpolation: "hold" }, ...points.slice(right)];
+  }
+  const tension = left.tension ?? 0;
   const fraction = (tick - left.tick) / (points[right].tick - left.tick);
   return [...points.slice(0, right - 1), withTension(left, tension * fraction), withTension(point, tension * (1 - fraction)), ...points.slice(right)];
 }
@@ -51,6 +56,7 @@ export function curveValue(points: readonly Point[], tick: number, fallback: num
   }
   const right = points[lo], left = points[Math.max(0, lo - 1)];
   if (left === right || tick >= right.tick) return right.values;
+  if (left.interpolation === "hold") return left.values;
   const fraction = (tick - left.tick) / (right.tick - left.tick);
   const bend = (left.tension ?? 0) * 4;
   const position = Math.abs(bend) < 1e-8 ? fraction : Math.expm1(bend * fraction) / Math.expm1(bend);

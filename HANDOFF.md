@@ -1,3 +1,24 @@
+# A19 Piano Roll and Automation context actions
+
+[Port 5240](http://127.0.0.1:5240) runs all three batches against a separate copy
+of the 5238 project. The existing Codex registration still points to 5234.
+
+- Ctrl/Cmd-click notes to select a group. Right-click a selected note to
+  quantize starts to sixteenths, set velocity or length, transpose by an octave,
+  or copy the group. Paste on the empty Piano Roll grid to anchor the copied
+  rhythm at the clicked tick and pitch.
+- Right-click an automation point for exact values, copy/paste and deletion.
+  Right-click a segment for Linear, Hold or Reset curve tension. Hold affects
+  both axes of a paired curve and shows the exact jump in Playlist previews.
+- Right-click an automatable module control to write its base value at the
+  transport playhead. The edit preserves the other axis and forks any linked
+  repeats. A missing clip is created within the current bar as part of the edit.
+
+54 Linux contracts and a browser and live stdio MCP check passed. A native
+one-bar WAV rendered 79,448 frames, with peak 0.951148, to
+`~/Downloads/Fractal-Context-Batch-3/Fractal-Automation-Hold.wav`.
+Manual listening and Windows qualification remain open.
+
 # A19 Playlist and Channel Rack context actions
 
 [Port 5238](http://127.0.0.1:5238) runs both context-menu batches in a separate

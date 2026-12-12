@@ -5,17 +5,23 @@ import { curveValue, splitAutomationPoint } from "../../packages/engine/automati
 import { beyondSlop } from "../../packages/engine/music/grid.ts";
 import { snapTick } from "../../packages/engine/musical-grid.ts";
 import type { Command } from "../../packages/project/src/commands.ts";
+import type { QuickEdit } from "./QuickEdit.tsx";
 import { TimeMarks, automationPaths, curveColors, useTimeMarks, useWidth, type Placement } from "./Timeline.tsx";
 
 type Curve = Project["automation"][number];
 type Point = AutomationPoint;
+type Action = { label: string; run: () => void; disabled?: boolean };
+export type CopiedAutomationValue = { parameterId: string; unit?: string; value: number };
 type Gesture = { point: Point; axis: number; x: number; y: number; bend: boolean; active: boolean };
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 const format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
-export function AutomationEditor({ curve, clip, meter, parameters, playTick, busy, submit }: {
+export function AutomationEditor({ curve, clip, meter, parameters, playTick, busy, submit, menu, quickEdit, clipboard }: {
   curve: Curve; clip: Placement; meter: Project["meter"]; parameters: Array<Parameter | undefined>;
   playTick?: number; busy: boolean; submit: (commands: Command[], label: string) => void;
+  menu: (title: string, actions: Action[]) => React.HTMLAttributes<HTMLElement>;
+  quickEdit: (edit: QuickEdit) => void;
+  clipboard: React.RefObject<CopiedAutomationValue | undefined>;
 }) {
   const [pointTick, selectPoint] = useState<number>();
   const [axis, setAxis] = useState(0), [zoom, setZoom] = useState(1), [snap, setSnap] = useState(4);
@@ -58,7 +64,7 @@ export function AutomationEditor({ curve, clip, meter, parameters, playTick, bus
   function movedPoint(gesture: Gesture, clientX: number, clientY: number) {
     if (gesture.bend) {
       const tension = clamp((gesture.point.tension ?? 0) + (clientY - gesture.y) / 65, -1, 1);
-      return { ...gesture.point, tension: Math.round(tension * 100) / 100 };
+      return { tick: gesture.point.tick, values: gesture.point.values, tension: Math.round(tension * 100) / 100 };
     }
     const { tick, value } = position(clientX, clientY);
     const index = curve.points.findIndex(item => item.tick === gesture.point.tick);
@@ -87,6 +93,54 @@ export function AutomationEditor({ curve, clip, meter, parameters, playTick, bus
   const spec = parameters[activeAxis];
   const unit = spec?.unit || "";
   const displayValue = (value: number, parameter?: Parameter) => parameter ? fromNormalized(parameter, value) : value * 100;
+  function changeValue(point: Point, axis: number, value: number, label: string) {
+    const parameter = parameters[axis];
+    const next = parameter ? toNormalized(parameter, value) : value / 100;
+    if (next === point.values[axis]) return;
+    const values = point.values.map((current, index) => index === axis ? next : current);
+    setAxis(axis);
+    place({ ...point, values }, point.tick, label);
+  }
+  function removePoint(point: Point) {
+    update(curve.points.filter(item => item.tick !== point.tick), "Delete automation point");
+    if (point.tick === pointTick) selectPoint(undefined);
+  }
+  function segmentActions(point: Point): Action[] {
+    const following = curve.points.find(item => item.tick > point.tick);
+    if (!following || point.tick >= to || following.tick <= from) return [];
+    const { tick, values } = point;
+    const flat = () => place({ tick, values }, tick, "Set linear automation segment");
+    return [
+      { label: "Linear", disabled: busy || (!point.tension && point.interpolation !== "hold"), run: flat },
+      { label: "Hold", disabled: busy || point.interpolation === "hold",
+        run: () => place({ tick, values, interpolation: "hold" }, tick, "Hold automation segment") },
+      { label: "Reset curve tension", disabled: busy || !point.tension,
+        run: () => place({ tick, values }, tick, "Reset automation curve tension") },
+    ];
+  }
+  function pointMenu(point: Point, axis: number) {
+    const parameter = parameters[axis], parameterId = curve.targets[axis].parameterId;
+    const name = parameter?.name ?? parameterId;
+    const copied = clipboard.current;
+    const min = parameter?.min ?? 0, max = parameter?.max ?? 100;
+    const unit = parameter ? parameter.unit : "%";
+    const canPaste = copied && copied.unit === unit && copied.parameterId === parameterId && copied.value >= min && copied.value <= max;
+    return menu(name, [
+      { label: "Edit exact value…", disabled: busy, run: () => quickEdit({
+        kind: "number", title: `Edit ${name}`, label: unit ? `Value (${unit})` : "Value",
+        value: displayValue(point.values[axis], parameter), min, max, step: "any",
+        apply: value => changeValue(point, axis, value, "Set automation point value"),
+      }) },
+      { label: "Copy point value", run: () => {
+        clipboard.current = { parameterId, unit, value: displayValue(point.values[axis], parameter) };
+      } },
+      { label: "Paste point value", disabled: busy || !canPaste, run: () => {
+        if (canPaste) changeValue(point, axis, copied.value, "Paste automation point value");
+      } },
+      { label: "Delete point", disabled: busy, run: () => removePoint(point) },
+      ...segmentActions(point),
+    ]);
+  }
   const following = point && curve.points.find(item => item.tick > point.tick);
   const segmentEnd = following && Math.min(following.tick, to);
   const middle = point && segmentEnd && segmentEnd > point.tick ? (point.tick + segmentEnd) / 2 : undefined;
@@ -109,7 +163,14 @@ export function AutomationEditor({ curve, clip, meter, parameters, playTick, bus
         <div className="automation-ruler"><TimeMarks marks={marks} start={clip.start} end={clip.start + clip.duration} labels/></div>
         <div className="automation-scale" aria-label="Parameter scale">{[1, .75, .5, .25, 0].map(value =>
           <span key={value} style={{ top: `${y(value)}%` }}>{format.format(displayValue(value, spec))}</span>)}</div>
-        <div ref={observeGraph} className="automation-grid" role="group" aria-label="Automation curve" onDoubleClick={event => {
+        <div ref={observeGraph} className="automation-grid" role="group" aria-label="Automation curve"
+          onContextMenu={event => {
+            const box = event.currentTarget.getBoundingClientRect();
+            const tick = from + clip.duration * clamp((event.clientX - box.left) / box.width, 0, 1);
+            const left = curve.points.findLast(item => item.tick <= tick);
+            const actions = left ? segmentActions(left) : [];
+            if (actions.length) menu("Automation segment", actions).onContextMenu?.(event);
+          }} onDoubleClick={event => {
           if (busy || (event.target as HTMLElement).closest("button")) return;
           const { tick, value } = position(event.clientX, event.clientY);
           const values = [...curveValue(curve.points, tick, fallback)];
@@ -129,12 +190,13 @@ export function AutomationEditor({ curve, clip, meter, parameters, playTick, bus
             const isDraft = drag.current?.point.tick === item.tick && draft;
             const shown = isDraft || item;
             return <button type="button" key={`${item.tick}:${index}`} className={`automation-point${item.tick === pointTick && index === activeAxis ? " active" : ""}`}
-              aria-label={`Select ${curve.targets[index].parameterId} point at tick ${item.tick - from}`}
+              aria-label={`Select ${curve.targets[index].parameterId} point at tick ${item.tick - from}`} {...pointMenu(item, index)}
               style={{ left: `${x(shown.tick)}%`, top: `${y(shown.values[index])}%`, color: curveColors[index] }}
               onPointerDown={event => begin(event, item, index)} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel}
               onFocus={() => { selectPoint(item.tick); setAxis(index); }}/>
           }))}
           {point && middle !== undefined && <button type="button" className="automation-tension" title="Drag to bend segment" aria-label="Drag segment tension"
+            {...menu("Automation segment", segmentActions(point))}
             style={{ left: `${x(middle)}%`, top: `${y(curveValue(points, middle, fallback)[activeAxis])}%` }}
             onPointerDown={event => begin(event, point, activeAxis, true)} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel}/>}
         </div>
@@ -149,7 +211,8 @@ export function AutomationEditor({ curve, clip, meter, parameters, playTick, bus
         return parameters[index] ? toNormalized(parameters[index]!, value) : value / 100;
       });
       const tension = Number(data.get("tension")) / 100;
-      place({ tick, values, ...(point || tension ? { tension } : {}) }, point?.tick);
+      const shape = tension ? { tension } : point?.interpolation === "hold" ? { interpolation: "hold" as const } : {};
+      place({ tick, values, ...shape }, point?.tick);
     }}>
       <label>Point tick <input name="tick" type="number" min={0} max={clip.duration} required defaultValue={point ? point.tick - from : 0}/></label>
       {curve.targets.map((target, index) => {
@@ -161,7 +224,7 @@ export function AutomationEditor({ curve, clip, meter, parameters, playTick, bus
       })}
       <label>Tension % <input name="tension" type="number" min={-100} max={100} step="any" defaultValue={(point?.tension ?? 0) * 100}/></label>
       <button disabled={busy}>{point ? "Apply point" : "Add point"}</button>
-      {point && <button type="button" disabled={busy} onClick={() => { update(curve.points.filter(item => item.tick !== pointTick)); selectPoint(undefined); }}>Remove point</button>}
+      {point && <button type="button" disabled={busy} onClick={() => removePoint(point)}>Remove point</button>}
     </form>
   </>;
 }
