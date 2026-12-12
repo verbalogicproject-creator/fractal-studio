@@ -33,6 +33,10 @@ without stopping. Open Mixer and bassEQ for Pro EQ. Structural/note/mixer edits
 currently pause playback; press Play again to hear the new graph. Open/maximize
 windows using the toolbar. Make unique forks notes while sound/mixer/FX stay shared.
 Piano roll has84rows and numeric note pitch/start/duration/velocity editing.
+Right-click a rack source to open its instrument, piano roll or mixer. Right-click
+a clip for linked repeat, Make unique or remove, and a note to edit or delete it.
+Right-click empty piano-roll grid space to place a note at the pointer. Shift+F10
+opens a focused target’s menu and Escape returns focus.
 Save/Ctrl+S writes into the explicit preview project folder; Download/Open archive
 allows transfer. Export WAV uses the same graph/schedule as playback, with1s tail.
 
