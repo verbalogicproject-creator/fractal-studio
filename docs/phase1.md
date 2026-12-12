@@ -10,6 +10,6 @@ Native feasibility only; application and SDK expansion remain gated.
 
 Use 48 kHz first; qualify 44.1 kHz before POC release. Record source, dependency/compiler hashes, actual commands/results and provisional tolerances. Keep generated inputs/dependencies/builds OS-local. No fast-math. No new sample math outside Faust.
 
-Coordinator owns graph/events/device contracts and integration. Neon high via signed-in agy -p owns only tools/compare-renders.mjs, test/compare-renders.test.mjs, docs/render-comparison.md in its isolated clone. No native builds in workers. Render format: little-endian float32 interleaved samples plus JSON manifest {format:"f32le", sampleRate:48000, channels:2, frames:N, data:"relative-file.f32"}. Comparison takes two manifest paths and explicit max-absolute/RMS error tolerances. No implicit alignment or normalization.
+Coordinator implements/reviews/documents solo under owner A10. No worker tasks or model trials. Reuse the pinned harness and retain separate OS evidence. See [Linux closeout](linux-software-closeout.md) for software loss/recovery, mapped live MIDI, selected backend matrix, fixture parity policy and measured feasibility targets. A11 defers physical recording input; A12 moves Windows work to the next physical Windows boot without blocking Linux progress. Never mark deferred tests passed.
 
-All platform/audio/hosting gates pending at start. Production code admission and public licensing are separate from private feasibility experiments.
+Initial gates were pending; current status is in the shared context. Production code admission and public licensing are separate from private feasibility experiments.

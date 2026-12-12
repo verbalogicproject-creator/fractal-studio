@@ -21,13 +21,13 @@ const git = (...args) => {
   if (child.status !== 0) throw new Error(child.stderr || "Git inspection failed");
   return child.stdout.trim();
 };
-const names = ["fractal_graph_test", "fractal_device", "fractal_rt_sentinel"];
+const names = ["fractal_graph_test", "fractal_device", "fractal_rt_sentinel", "fractal_audio_clock_test", "fractal_live_midi_probe"];
 const report = {
   kind: "phase1-linux-realtime-fixture", at: new Date().toISOString(), platform: process.platform,
   release: os.release(), sourceRevision: git("rev-parse", "HEAD"), sourceDirty: git("status", "--porcelain"),
   binaries: Object.fromEntries(names.map((name) => [name, hash(path.join(build, name))])),
   cmakeCacheSha256: hash(path.join(build, "CMakeCache.txt")), checks: [], passed: false,
-  limits: "Instrumented prepared/live graph fixtures and software null-device callbacks only. Negative malloc/mutex controls must be detected. No physical-device, capture alignment, MIDI clock alignment, timing budget, plugin callback or Windows qualification. Not exhaustive syscall or real-time safety proof."
+  limits: "Instrumented prepared/live graph fixtures and software null-device callbacks only. Negative malloc/mutex controls must be detected. No physical-device, physical clock/capture alignment, timing budget, plugin callback or Windows qualification. Not exhaustive syscall or real-time safety proof."
 };
 function run(name, args, expectedUnsafeFunction) {
   const command = [path.join(build, name), ...args];
@@ -46,9 +46,11 @@ function run(name, args, expectedUnsafeFunction) {
 }
 try {
   run("fractal_graph_test", []);
+  run("fractal_audio_clock_test", []);
   run("fractal_rt_sentinel", ["allocation"], "malloc");
   run("fractal_rt_sentinel", ["mutex"], "pthread_mutex_lock");
   for (const rate of [48000, 44100]) {
+    run("fractal_live_midi_probe", [String(rate), path.join(output, `live-midi-${rate}`)]);
     const dir = path.join(output, `null-duplex-${rate}`);
     run("fractal_device", ["run", "duplex", "null", String(rate), "128", "1", "-1", "-1", dir]);
     const device = JSON.parse(fs.readFileSync(path.join(dir, "device.json")));
