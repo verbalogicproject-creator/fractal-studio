@@ -481,8 +481,9 @@ function Composer({ initial }: { initial: State }) {
       onKeyDown(event: React.KeyboardEvent<HTMLElement>) {
         if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
         event.preventDefault(); event.stopPropagation();
-        const { left, bottom } = event.currentTarget.getBoundingClientRect();
-        setMenu({ title, actions, anchor: event.currentTarget, x: left, y: bottom });
+        const anchor = event.target instanceof HTMLElement ? event.target : event.currentTarget;
+        const { left, bottom } = anchor.getBoundingClientRect();
+        setMenu({ title, actions, anchor, x: left, y: bottom });
       },
     };
   }
@@ -838,6 +839,7 @@ function Composer({ initial }: { initial: State }) {
         {selected && selectedNotes.length === 1 && <NoteFields key={`${selected.id}:${p.revision}`} note={selected} disabled={busy} commit={note => invoke(() => send([{ type: "note.edit", args: { noteId: selected.id, start: note.start, duration: note.duration, pitch: note.pitch, velocity: note.velocity } }], "Edit note"))} remove={() => invoke(() => send([{ type: "note.remove", args: { noteId: selected.id } }], "Delete note"))}/>}</div></DesktopWindow>
       <DesktopWindow id="mixer" onInteraction={observe} subtitle="Channels, groups and returns">
         <MixerPanel project={p} definitions={state.definitions} busy={busy} edit={setEditor}
+          menu={menuHandlers} setQuickEdit={setQuickEdit} notice={setNotice}
           focus={id => { setFocusedMixer(id); publishWorkspace([{ kind: "mixer", id }], "mixer", selectionRange); }}
           selectedId={focusedMixer}
           submit={(edits, label) => invoke(() => send(edits, label))}/>

@@ -22,7 +22,7 @@ import { MAX_FRAME_BYTES } from "../packages/project/src/mcp.ts";
 import { clipStretch } from "../packages/project/src/model.ts";
 import { prepareStretch } from "../packages/engine/playlist-stretch.ts";
 import { compileProject, encodePlan, playlistWavKey } from "../packages/engine/compile-project.ts";
-import { Context, ProjectService, commands, errorData, parseEnvelope, actions, entitySchema, array, discoverCommands, mixerChannelNumbers, MAX_FX_CHANNEL, id, num, bool, str, object, choice, union, tick } from "../packages/project/src/index.ts";
+import { Context, ProjectService, commands, errorData, parseEnvelope, actions, entitySchema, array, discoverCommands, mixerChannelNumbers, MAX_FX_CHANNEL, isInsertBypassed, id, num, bool, str, object, choice, union, tick } from "../packages/project/src/index.ts";
 import { collectResidentWav, encodeNativeResident, loadResidentWav, writeNativeStream } from "../packages/engine/resident-wav-store.ts";
 import { encodeBundle, maxBundleBytes, missingSamples, openBundle } from "../packages/engine/composition-bundle.ts";
 import { maxPlaylistWavSeconds, maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
@@ -157,7 +157,7 @@ async function withPreparedProject(project, work) {
       }
       paths.set(key, path);
     }
-    const inserts = prepared.project.mixers.flatMap(mixer => mixer.inserts);
+    const inserts = prepared.project.mixers.flatMap(mixer => mixer.inserts).filter(insert => !isInsertBypassed(insert));
     const tail = inserts.some(fx => fx.moduleId === "studio.synth.space3d") ? 10
       : inserts.some(fx => fx.moduleId === "studio.synth.delay") ? 6
       : prepared.project.sources.some(source => source.instrument.moduleId === "studio.synth.fm") ? 4 : 1;
@@ -260,6 +260,7 @@ async function touchGesture(input) {
   }
   const instance = [...p.sources.map(s => s.instrument), ...p.mixers.flatMap(m => m.inserts)].find(item => item.id === input.instanceId);
   const definition = definitions.find(item => item.id === instance?.moduleId);
+  if (instance && isInsertBypassed(instance)) throw new Error("Enable the insert to record Touch automation.");
   if (!input.values || typeof input.values !== "object" || Object.keys(input.values).length !== content.targets.length || !content.targets.every(target => target.instanceId === instance?.id && Object.hasOwn(input.values, target.parameterId))) throw new Error("Touch requires the exact armed parameters");
   const specs = content.targets.map(target => {
     const spec = definition?.parameters.find(item => item.id === target.parameterId && item.automation && item.owner !== "host");
@@ -355,8 +356,11 @@ async function executeCommand(input, preview = false, human = true) {
         preparedRevision = receipt.revision;
       } else if (!nativeStatus.looping && preparedRevision === before && input.operation === "edit" && input.commands.length === 1 && input.commands[0].type === "instance.parameters") {
         const edit = input.commands[0].args;
-        const current = app.snapshot().sources.find(source => source.instrument.id === edit.instanceId)?.instrument;
-        const changes = current?.state.kickCurves ? edit.values.filter(value => curveUsesControl(value.parameterId)) : edit.values;
+        const project = app.snapshot();
+        const current = project.sources.find(source => source.instrument.id === edit.instanceId)?.instrument
+          ?? project.mixers.flatMap(mixer => mixer.inserts).find(insert => insert.id === edit.instanceId);
+        const changes = current && isInsertBypassed(current) ? []
+          : current?.state.kickCurves ? edit.values.filter(value => curveUsesControl(value.parameterId)) : edit.values;
         if (changes.length) nativeStatus = await native.send(`params ${JSON.stringify(edit.instanceId)} ${changes.length} ${changes.map(v => `${JSON.stringify(v.parameterId)} ${v.value}`).join(" ")}`);
         preparedRevision = receipt.revision;
       } else { nativeStatus = await native.send("pause"); preparedRevision = -1; }

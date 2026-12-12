@@ -3,11 +3,14 @@ import { union, array, bool, choice, duration, fail, id, jsonData, num, object, 
 export const FORMAT_VERSION = 1;
 export const PPQ = 960;
 export const MAX_FX_CHANNEL = 63;
-export const moduleSchema = object({
+const moduleFields = {
   id, kind: choice("builtin", "clap", "vst3"), moduleId: id, version: str("^.+$"),
   stateVersion: num(1, 100000, true), state: jsonData,
   availability: choice("available", "missing", "incompatible"),
-});
+};
+export const moduleSchema = object(moduleFields);
+export const insertSchema = union(object({ ...moduleFields, bypassed: bool }), moduleSchema);
+export const isInsertBypassed = (module: Infer<typeof insertSchema>) => "bypassed" in module && module.bypassed;
 export const noteSchema = object({ id, sourceId: id, start: tick, duration, pitch: num(0, 127, true), velocity: num(0, 1) });
 export const sourceSchema = object({ id, name: str(), mixerId: id, instrument: moduleSchema });
 export const patternSchema = object({ id, name: str(), length: duration, notes: array(noteSchema) });
@@ -27,7 +30,7 @@ export const automationSchema = object({
 const mixerFields = {
   id, name: str(), kind: choice("channel", "group", "return", "master"),
   outputId: str(), gain: num(0, 4), pan: num(-1, 1), mute: bool, solo: bool,
-  inserts: array(moduleSchema, 64),
+  inserts: array(insertSchema, 64),
   sends: array(object({ id, targetId: id, gain: num(0, 4), position: choice("pre", "post") }), 64),
 };
 export const mixerSchema = union(

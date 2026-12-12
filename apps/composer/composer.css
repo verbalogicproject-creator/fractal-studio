@@ -182,3 +182,4 @@
 .asset-divider { position:absolute; z-index:1; top:0; bottom:0; right:-3px; width:7px; cursor:col-resize; touch-action:none; }
 .asset-divider:hover,.asset-divider:focus-visible { background:#587f75; }
 .composer-panel.asset-drop-target { background:#29423c; outline:2px dashed #9fc7b6; outline-offset:-3px; }
+.composer-app .routing-inserts .insert-bypassed { color:#b8bec0; border-style:dashed; }

@@ -1,5 +1,5 @@
 import { array, bool, choice, fail, id, jsonData, num, object, str, tick, duration, union, type Schema, type Infer } from "./schema.ts";
-import { compatibleInstrumentSettings, audioFadeSchema, audioStretchPercent, clipSourceLength, clipStretch, automationPointSchema, automationSchema, moduleSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
+import { compatibleInstrumentSettings, audioFadeSchema, audioStretchPercent, clipSourceLength, clipStretch, automationPointSchema, automationSchema, moduleSchema, insertSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
 
 function find<T extends { id: string }>(items: T[], key: string): T {
   return items.find(x => x.id === key) ?? fail("MISSING", `entity not found: ${key}`);
@@ -18,7 +18,7 @@ function define<T>(description: string, schema: Schema<T>, target: EntityKind, t
 const mixerFields = {
   id, name: str(), kind: choice("channel", "group", "return"), outputId: id,
   gain: num(0, 4), pan: num(-1, 1), mute: bool, solo: bool,
-  inserts: array(moduleSchema, 64),
+  inserts: array(insertSchema, 64),
   sends: array(object({ id, targetId: id, gain: num(0, 4), position: choice("pre", "post") }), 64),
 };
 const mixer = union(
@@ -78,6 +78,9 @@ export const commands = {
     }
     add(p.mixers, a);
   }),
+  "mixer.rename": define("Rename a mixer strip", object({ mixerId: id, name: str("\\S") }), "mixer", "mixerId", (p, a) => {
+    find(p.mixers, a.mixerId).name = a.name.trim();
+  }),
   "mixer.route": define("Change mixer output", object({ mixerId: id, outputId: id }), "mixer", "mixerId", (p, a) => { find(p.mixers, a.mixerId).outputId = a.outputId; }),
   "mixer.level": define("Change gain/pan/mute/solo", object({ mixerId: id, gain: num(0, 4), pan: num(-1, 1), mute: bool, solo: bool }), "mixer", "mixerId", (p, a) => { const { mixerId, ...values } = a; Object.assign(find(p.mixers, mixerId), values); }),
   "mixer.sends": define("Replace ordered sends with explicit pre/post placement", object({ mixerId: id, sends: array(object({ id, targetId: id, gain: num(0, 4), position: choice("pre", "post") }), 64) }), "mixer", "mixerId", (p, a) => { find(p.mixers, a.mixerId).sends = a.sends; }),
@@ -85,6 +88,36 @@ export const commands = {
     const inserts = find(p.mixers, a.mixerId).inserts;
     if (a.index > inserts.length) fail("INVALID", "insert index outside chain");
     inserts.splice(a.index, 0, a.instance);
+  }),
+  "insert.bypass": define("Set the host bypass of an insert without changing its settings or automation",
+    object({ mixerId: id, instanceId: id, bypassed: bool }), "instance", "instanceId", (p, a) => {
+    const mixer = find(p.mixers, a.mixerId);
+    const insert = find(mixer.inserts, a.instanceId);
+    const { bypassed: _previous, ...module } = insert as typeof insert & { bypassed?: boolean };
+    mixer.inserts[mixer.inserts.indexOf(insert)] = a.bypassed ? { ...module, bypassed: true } : module;
+  }),
+  "insert.settings.apply": define("Paste captured settings into a compatible built-in insert",
+    object({ mixerId: id, instanceId: id, settings: moduleSchema }), "instance", "instanceId", (p, a) => {
+    const target = find(find(p.mixers, a.mixerId).inserts, a.instanceId);
+    if (!compatibleInstrumentSettings(target, a.settings)) fail("UNAVAILABLE", "Insert settings require the same module and version");
+    target.state = a.settings.state;
+  }),
+  "insert.remove": define("Remove an insert and its parameter routes and automation axes",
+    object({ mixerId: id, instanceId: id }), "instance", "instanceId", (p, a) => {
+    const mixer = find(p.mixers, a.mixerId);
+    find(mixer.inserts, a.instanceId);
+    mixer.inserts = mixer.inserts.filter(insert => insert.id !== a.instanceId);
+    p.connections = p.connections.filter(c => c.target.instanceId !== a.instanceId && c.source.instanceId !== a.instanceId);
+    const removedAutomation = new Set<string>();
+    for (const clip of p.automation) {
+      const axes = clip.targets.flatMap((target, index) => target.instanceId === a.instanceId ? [] : [index]);
+      if (axes.length === clip.targets.length) continue;
+      if (!axes.length) { removedAutomation.add(clip.id); continue; }
+      clip.targets = axes.map(axis => clip.targets[axis]);
+      clip.points = clip.points.map(point => ({ ...point, values: axes.map(axis => point.values[axis]) }));
+    }
+    p.automation = p.automation.filter(clip => !removedAutomation.has(clip.id));
+    p.placements = p.placements.filter(clip => clip.kind !== "automation" || !removedAutomation.has(clip.contentId));
   }),
   "insert.reorder": define("Reorder existing insert identities without cloning histories", object({ mixerId: id, instanceIds: array(id, 64) }), "mixer", "mixerId", (p, a) => {
     const m = find(p.mixers, a.mixerId);

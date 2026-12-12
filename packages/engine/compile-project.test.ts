@@ -178,3 +178,33 @@ test("native automation applies a held value through the tick before a non-grid 
   assert.notEqual(value(28), value(29));
   assert.equal(value(29), value(32));
 });
+
+test("host bypass retains automation, and removal keeps the other axis and is undoable", async () => {
+  const { app, catalogue } = await fixture();
+  const edit = (key: string, commands: Parameters<typeof app.execute>[0]["commands"]) => {
+    const project = app.snapshot();
+    return app.execute({ projectId: project.id, expectedRevision: project.revision, key, label: key, operation: "edit", commands });
+  };
+  await edit("pair", [
+    { type: "automation.add", args: { id: "pair", name: "Filter and EQ", length: 960, mode: "read",
+      targets: [{ instanceId: "eqDSP", parameterId: "output" }, { instanceId: "bassDSP", parameterId: "cutoff" }],
+      points: [{ tick: 0, values: [.3, .6], interpolation: "hold" }, { tick: 960, values: [.4, .8] }] } },
+    { type: "placement.add", args: { id: "pairPlacement", laneId: "lane", kind: "automation", contentId: "pair", start: 0, duration: 960, offset: 0 } },
+  ]);
+  const active = app.snapshot();
+  assert.equal(compileProject(active, catalogue).instances.length, 2);
+  await edit("bypass", [{ type: "insert.bypass", args: { mixerId: "master", instanceId: "eqDSP", bypassed: true } }]);
+  const bypassed = app.snapshot(), plan = compileProject(bypassed, catalogue);
+  assert.deepEqual(bypassed.automation, active.automation);
+  assert.deepEqual(plan.instances.map(item => item.id), ["bassDSP"]);
+  assert.equal(plan.mixers[0].inserts.length, 0);
+  assert.ok(plan.events.some(event => event.parameter === "cutoff" && event.frame > 0));
+  await edit("remove", [{ type: "insert.remove", args: { mixerId: "master", instanceId: "eqDSP" } }]);
+  const removed = app.snapshot();
+  assert.deepEqual(removed.automation[0].targets, [{ instanceId: "bassDSP", parameterId: "cutoff" }]);
+  assert.deepEqual(removed.automation[0].points[0], { tick: 0, values: [.6], interpolation: "hold" });
+  assert.ok(removed.placements.some(item => item.id === "pairPlacement"));
+  await app.execute({ projectId: removed.id, expectedRevision: removed.revision, key: "undoRemove", label: "Undo removal", operation: "undo", commands: [] });
+  assert.deepEqual(app.snapshot().mixers, bypassed.mixers);
+  assert.deepEqual(app.snapshot().automation, active.automation);
+});

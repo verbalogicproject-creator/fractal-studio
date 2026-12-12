@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { initialState, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import type { Command } from "../../packages/project/src/commands.ts";
-import { MAX_FX_CHANNEL, mixerChannelNumbers, type Project } from "../../packages/project/src/model.ts";
+import { compatibleInstrumentSettings, isInsertBypassed, MAX_FX_CHANNEL, mixerChannelNumbers, type Module, type Project } from "../../packages/project/src/model.ts";
+
+import type { QuickEdit } from "./QuickEdit.tsx";
 
 const names: Record<string, string> = {
   "studio.synth.proeq": "Pro EQ",
@@ -16,12 +18,17 @@ type Mixer = Project["mixers"][number];
 type Send = Mixer["sends"][number];
 const stripRole = { channel: "Channel", group: "Group", return: "Return", master: "Master" };
 
-export function MixerPanel({ project, definitions, busy, submit, edit, focus, selectedId }: {
+type MixerAction = { label: string; run: () => void; disabled?: boolean };
+
+export function MixerPanel({ project, definitions, busy, submit, edit, focus, selectedId, menu, setQuickEdit, notice }: {
   project: Project; definitions: ModuleDefinition[]; busy: boolean;
   submit: (commands: Command[], label: string) => void; edit: (id: string) => void;
   focus?: (id: string) => void; selectedId?: string;
+  menu: (title: string, actions: MixerAction[]) => Pick<React.HTMLAttributes<HTMLElement>, "onContextMenu" | "onKeyDown">;
+  setQuickEdit: (edit: QuickEdit) => void; notice: (message: string) => void;
 }) {
   const [selected, select] = useState(project.mixers[1]?.id ?? "master");
+  const clipboard = useRef<{ projectId: string; settings: Module } | undefined>(undefined);
   const activeStrip = useRef<HTMLDivElement>(null);
   useEffect(() => { if (selectedId) select(selectedId); }, [selectedId]);
   useEffect(() => { activeStrip.current?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [selected]);
@@ -40,6 +47,43 @@ export function MixerPanel({ project, definitions, busy, submit, edit, focus, se
   }
   function sends(next: Send[]) {
     submit([{ type: "mixer.sends", args: { mixerId: mixer.id, sends: next } }], "Edit mixer sends");
+  }
+  function addSend(item: Mixer, targetId: string) {
+    submit([{ type: "mixer.sends", args: { mixerId: item.id,
+      sends: [...item.sends, { id: `send-${crypto.randomUUID()}`, targetId, gain: .25, position: "post" }] } }], "Add mixer send");
+  }
+  function stripMenu(item: Mixer) {
+    const targets = project.mixers.filter(target => target.kind === "return" && target.id !== item.id
+      && !item.sends.some(send => send.targetId === target.id));
+    return menu(item.name, [
+      { label: "Rename strip…", disabled: busy, run: () => setQuickEdit({ kind: "text", title: "Rename strip", label: "Name",
+        value: item.name, maxLength: 64, apply: name => {
+          if (name !== item.name) submit([{ type: "mixer.rename", args: { mixerId: item.id, name } }], "Rename mixer strip");
+        } }) },
+      { label: "Reset gain and pan", disabled: busy || item.gain === 1 && item.pan === 0,
+        run: () => level(item, { gain: 1, pan: 0 }) },
+      { label: "Add send to…", disabled: busy || item.kind === "master" || !targets.length,
+        run: () => setQuickEdit({ kind: "choice", title: `Add send from ${item.name}`, label: "Return",
+          choices: targets.map(target => ({ value: target.id, label: target.name })), apply: targetId => addSend(item, targetId) }) },
+    ]);
+  }
+  function insertMenu(insert: Mixer["inserts"][number]) {
+    const bypassed = isInsertBypassed(insert);
+    const target = { mixerId: mixer.id, instanceId: insert.id };
+    const copied = clipboard.current?.projectId === project.id ? clipboard.current.settings : undefined;
+    return menu(moduleName(insert.moduleId) ?? "Insert", [
+      { label: bypassed ? "Enable insert" : "Bypass insert", disabled: busy, run: () => submit(
+        [{ type: "insert.bypass", args: { ...target, bypassed: !bypassed } }], bypassed ? "Enable mixer insert" : "Bypass mixer insert") },
+      { label: "Copy settings", disabled: insert.kind !== "builtin" || insert.availability !== "available", run: () => {
+        const { bypassed: _bypass, ...settings } = insert as typeof insert & { bypassed?: boolean };
+        clipboard.current = { projectId: project.id, settings };
+        notice("Insert settings copied.");
+      } },
+      { label: "Paste settings", disabled: busy || !copied || !compatibleInstrumentSettings(insert, copied), run: () => {
+        if (copied) submit([{ type: "insert.settings.apply", args: { ...target, settings: copied } }], "Paste insert settings");
+      } },
+      { label: "Remove insert", disabled: busy, run: () => submit([{ type: "insert.remove", args: target }], "Remove mixer insert") },
+    ]);
   }
   function addBus() {
     const id = `mix-${crypto.randomUUID()}`;
@@ -72,7 +116,7 @@ export function MixerPanel({ project, definitions, busy, submit, edit, focus, se
       <button disabled={busy || project.mixers.length > MAX_FX_CHANNEL}>Add bus</button>
     </form>
     <div className="routing-strips" aria-label="Mixer channels">
-      {strips.map(item => <div key={item.id} ref={item.id === mixer.id ? activeStrip : undefined} className={`routing-strip routing-${item.kind}${mixer.id === item.id ? " active" : ""}`}>
+      {strips.map(item => <div key={item.id} ref={item.id === mixer.id ? activeStrip : undefined} className={`routing-strip routing-${item.kind}${mixer.id === item.id ? " active" : ""}`} {...stripMenu(item)}>
         <span className="routing-number">{String(numbers.get(item.id)).padStart(2, "0")}</span>
         <button aria-pressed={item.id === mixer.id} onClick={() => { select(item.id); focus?.(item.id); }}>{item.name}</button>
         <small>{stripRole[item.kind]}</small>
@@ -101,19 +145,26 @@ export function MixerPanel({ project, definitions, busy, submit, edit, focus, se
           <option value="" disabled>Choose effect</option>{effects.map(item => <option key={item.id} value={item.id}>{moduleName(item.id)}</option>)}
         </select></label>
         {mixer.kind !== "master" && available.length > 0 && <label>Add send <select aria-label={`Add send from ${mixer.name}`} disabled={busy} value=""
-          onChange={event => sends([...mixer.sends, { id: `send-${crypto.randomUUID()}`, targetId: event.target.value, gain: .25, position: "post" }])}>
+          onChange={event => addSend(mixer, event.target.value)}>
           <option value="" disabled>Choose return</option>{available.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select></label>}
       </div>
       {mixer.inserts.length > 0 && <ol className="routing-inserts" aria-label="Ordered inserts">{mixer.inserts.map((fx,index) => <li key={fx.id}>
-        <button aria-label={`Open ${moduleName(fx.moduleId)} on ${mixer.name}`} onClick={() => edit(fx.id)}>{moduleName(fx.moduleId)}</button>
+        <button aria-label={`Open ${moduleName(fx.moduleId)} on ${mixer.name}`} onClick={() => edit(fx.id)} {...insertMenu(fx)} className={isInsertBypassed(fx) ? "insert-bypassed" : undefined}>
+          {moduleName(fx.moduleId)}{isInsertBypassed(fx) && " · Bypassed"}</button>
         <button aria-label={`Move ${moduleName(fx.moduleId)} earlier`} disabled={busy || !index} onClick={() => moveInsert(index,-1)}>↑</button>
         <button aria-label={`Move ${moduleName(fx.moduleId)} later`} disabled={busy || index === mixer.inserts.length - 1} onClick={() => moveInsert(index,1)}>↓</button>
       </li>)}</ol>}
       {mixer.sends.map(send => {
         const target = project.mixers.find(item => item.id === send.targetId)?.name ?? send.targetId;
         const update = (values: Partial<Send>) => sends(mixer.sends.map(item => item.id === send.id ? { ...item, ...values } : item));
-        return <div className="routing-fields routing-send" key={send.id}><strong>{target}</strong>
+        const sendMenu = menu(`Send to ${target}`, [
+          { label: "Pre-fader", disabled: busy || send.position === "pre", run: () => update({ position: "pre" }) },
+          { label: "Post-fader", disabled: busy || send.position === "post", run: () => update({ position: "post" }) },
+          { label: "Reset send gain", disabled: busy || send.gain === .25, run: () => update({ gain: .25 }) },
+          { label: "Jump to return", run: () => { select(send.targetId); focus?.(send.targetId); } },
+        ]);
+        return <div className="routing-fields routing-send" key={send.id} tabIndex={0} aria-label={`Send to ${target}`} {...sendMenu}><strong>{target}</strong>
           <select aria-label={`${target} send tap`} value={send.position} disabled={busy} onChange={event => update({ position: event.target.value as Send["position"] })}>
             <option value="pre">Pre-fader</option><option value="post">Post-fader</option>
           </select>

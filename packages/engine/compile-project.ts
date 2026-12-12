@@ -1,6 +1,6 @@
 // Control-plane compilation only. Reuses Studio's pinned pure scheduler; native
 // processing never calls JavaScript. Unsupported features fail before playback.
-import { clipStretch, validateProject, PPQ, type Project } from "../project/src/model.ts";
+import { clipStretch, isInsertBypassed, validateProject, PPQ, type Project } from "../project/src/model.ts";
 import { instancePin, validateBase, fromNormalized, type Catalogue, type ModuleDefinition } from "../../../module-sdk/src/index.ts";
 import { curveControls, curveModuleId, curveUsesControl } from "../../../instruments-plugins/kick/curve-state.ts";
 import { automationGrid, curveValue, frameAtTick } from "./automation.ts";
@@ -29,7 +29,9 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
   require(!p.connections.length, "Parameter cable delivery is not implemented yet");
   require(p.sources.length + p.mixers.reduce((n, m) => n + m.inserts.length, 0) <= 64, "Graph exceeds prototype bounds");
   const frameAt = (tick: number) => frameAtTick(p.tempo, tick);
-  const { ordered, indices: mixerIndices, routes, arrivals, sourceEnabled, latency } = planMixer(p, effectLatency);
+  const bypassed = new Set(p.mixers.flatMap(mixer => mixer.inserts.filter(isInsertBypassed).map(insert => insert.id)));
+  const graph = { ...p, mixers: p.mixers.map(mixer => ({ ...mixer, inserts: mixer.inserts.filter(insert => !bypassed.has(insert.id)) })) };
+  const { ordered, indices: mixerIndices, routes, arrivals, sourceEnabled, latency } = planMixer(graph, effectLatency);
   const endFrame = frameAt(p.end), frames = endFrame + latency + Math.max(1, Math.round(tailSeconds * 48000));
   require(frames <= 48000 * 60 * 30, "Song exceeds prototype duration bound");
   const audio: NonNullable<PreparedPlan["audio"]> = [];
@@ -179,7 +181,9 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
     const content = p.automation.find(a => a.id === clip.contentId)!;
     // Read and Touch render the same stored normalized curves.
     for (let axis = 0; axis < content.targets.length; axis++) {
-      const target = content.targets[axis], instance = instanceIndices.get(target.instanceId)!;
+      const target = content.targets[axis];
+      if (bypassed.has(target.instanceId)) continue;
+      const instance = instanceIndices.get(target.instanceId)!;
       const spec = definitions.get(target.instanceId)?.parameters.find(p => p.id === target.parameterId);
       if (curveInstances.has(target.instanceId) && !curveUsesControl(target.parameterId)) continue;
       require(spec?.automation && spec.owner !== "host", "Automation target unavailable");
