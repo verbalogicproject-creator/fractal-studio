@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createMusicStudio, musicRecipe } from "../tools/composer-music.mjs";
+import { inspectSongTake } from "../packages/engine/playlist-wav-store.ts";
 
 const project = { id: "music-test", ppq: 960, end: 30720, lanes: [{ id: "music" }],
   meter: [{ tick: 0, numerator: 4, denominator: 4 }], tempo: [{ tick: 0, bpm: 145 }] };
@@ -84,4 +85,42 @@ test("generate queues during native activity, keeps separate takes, and recovers
     await studio?.close();
     await rm(data, { recursive: true, force: true });
   }
+});
+
+test("vocal recipes preserve exact lyrics independently of the text prompt and Playlist duration", () => {
+  const lyrics = "[Verse]\nLeave the light on  \n\n[Chorus]\nWe hear the night\n";
+  const vocal = { ...request, template: "vocal", songSeconds: 75, lyrics, language: "en" };
+  const recipe = musicRecipe(project, vocal);
+  assert.equal(recipe.lyrics, lyrics);
+  assert.equal(recipe.language, "en");
+  assert.equal(recipe.seconds, 75);
+  assert.equal(recipe.frames, 317793);
+  assert.doesNotMatch(recipe.caption, /Leave the light|Instrumental/);
+  assert.throws(() => musicRecipe(project, { ...vocal, lyrics: "    " }), /lyrics/);
+  assert.throws(() => musicRecipe(project, { ...vocal, songSeconds: 91 }), /60–90 seconds/);
+  assert.throws(() => musicRecipe(project, { ...vocal, language: "zz" }), /supported vocal language/);
+});
+
+test("analyses a long take in blocks and retains just the first 15 seconds of analysis samples", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fractal-song-take-"));
+  try {
+    const path = join(dir, "song.wav");
+    const frames = 70 * 48000;
+    const wav = Buffer.alloc(44 + frames * 4);
+    wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(2, 22);
+    wav.writeUInt32LE(48000, 24); wav.writeUInt32LE(192000, 28); wav.writeUInt16LE(4, 32);
+    wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+    // Opposite-polarity channels exercise the analysis fallback. A late
+    // transient verifies the waveform covers the entire take.
+    wav.writeInt16LE(8192, 44);
+    wav.writeInt16LE(-8192, 46);
+    wav.writeInt16LE(24576, wav.length - 4);
+    await writeFile(path, wav);
+    const take = await inspectSongTake(path);
+    assert.equal(take.frames, frames);
+    assert.equal(take.excerpt.length, 15 * 48000);
+    assert.equal(take.excerpt[0], 0.25);
+    assert.deepEqual(take.peaks.at(-1), [0, 0.75]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

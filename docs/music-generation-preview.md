@@ -40,6 +40,33 @@ never places audio automatically. The authenticated local MCP attachment
 exposes `fractal.live.music.capabilities`, `music.plan`, `music.jobs`, `music.generate`,
 `music.cancel`, `music.fit`, and `music.place` under the same tool prefix.
 
+## Vocal song drafts
+
+Open [the vocal preview](http://127.0.0.1:5265) or
+`~/.local/bin/fractal-daw-vocal-studio`. In **Music Generation**, choose
+**Vocal song**, set 60, 75, or 90 seconds, and enter Style, Lyrics and Vocal
+language. Section tags such as `[Verse]` and `[Chorus]` travel with the
+submitted words. **Reuse prompt** restores the text and language. **Audition**
+streams the original take. **Place song (extend if needed)** collects the
+original-timing song and extends the Playlist if needed as one undoable edit.
+The portable project retains the original lyrics and language in media
+provenance. The same inputs are available for planning and generation in MCP.
+
+The first long render using the short-loop offload profile reached the 8 GiB
+host RAM floor. The vocal profile loads the DiT, encoder and VAE directly on
+CUDA and keeps the optional planner off. It produced two English **Signals
+at Dawn** drafts on the RTX 3060. The 60-second and 90-second takes returned
+2,880,000 and 4,320,000 frames respectively, with about 6.4 GiB peak PyTorch
+allocation. The 60-second native export reopened byte-for-byte with generation
+disabled, and one undo removed the take and its arrangement extension. Browser
+audition, prompt reuse, and the packaged sandboxed desktop form were checked.
+
+The requested lyric sheet, both drafts, the 60-second native render and its
+portable project are under `~/Downloads/Fractal-Music-Generation-Studio/`.
+The worker and project preserve the submitted words. Sung word accuracy and
+musical quality are part of listening. The 75-second option and additional
+languages have no separate real-model receipt.
+
 ## Launch options
 
 Run `~/.local/bin/fractal-daw-music-studio` for the local desktop copy or open
@@ -72,7 +99,7 @@ Raw/fitted WAVs and the native four-bar arrangement mix are under
 
 The separate fixture walkthrough covered browser audition, generated media
 placement, live MCP discovery and take list, undo, and byte-identical portable
-reopen/export with the worker absent. The seeded shift comparison, GGUF evaluation, full vocal songs, MiniMax, context edits, and
+reopen/export with the worker absent. The seeded shift comparison, GGUF evaluation, MiniMax, context edits, and
 Demucs stem placement remain open. Owner listening and Windows are separate.
 
 

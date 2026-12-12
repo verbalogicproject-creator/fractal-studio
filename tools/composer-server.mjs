@@ -19,6 +19,7 @@ import { defaultKickClick, prepareKickClicks } from "../packages/engine/kick-cli
 import { automationGrid, frameAtTick, replaceTouch, splitAutomationPoint, tickAtFrame } from "../packages/engine/automation.ts";
 import { barAt, meterSegments } from "../packages/engine/musical-grid.ts";
 import { createAssetLibrary, convertAudioUpload, withPlaylistAudio } from "./composer-assets.mjs";
+import { vocalLanguages } from "../packages/engine/music/vocal-languages.ts";
 import { createMusicStudio, musicRecipe } from "./composer-music.mjs";
 import { createComposerMcp } from "./composer-mcp-bridge.ts";
 import { MAX_FRAME_BYTES } from "../packages/project/src/mcp.ts";
@@ -606,11 +607,17 @@ async function importPlaylistWav(source, { projectId, revision, start, mixerId, 
 
 const musicTarget = { projectId: id, expectedRevision: num(0, Number.MAX_SAFE_INTEGER, true) };
 const musicTake = str("^[a-f0-9-]{36}$", 36);
-const musicSubmit = object({ ...musicTarget, start: tick, end: tick, laneId: str(undefined, 96),
-  prompt: str(undefined, 350), key: str(undefined, 16), template: choice("percussion", "lead", "atmosphere", "section"),
-  seed: union(num(0, 2 ** 31 - 1, true), choice("random")), alternatives: num(1, 2, true) });
-const musicPlace = object({ ...musicTarget, takeId: musicTake, start: tick, laneId: str(undefined, 96),
-  mode: choice("raw", "fitted"), fxChannel: num(0, MAX_FX_CHANNEL, true) });
+const musicSubmitFields = { ...musicTarget, start: tick, end: tick, laneId: str(undefined, 96),
+  prompt: str(undefined, 350), key: str(undefined, 16),
+  seed: union(num(0, 2 ** 31 - 1, true), choice("random")), alternatives: num(1, 2, true) };
+const musicSubmit = union(
+  object({ ...musicSubmitFields, template: choice("percussion", "lead", "atmosphere", "section") }),
+  object({ ...musicSubmitFields, template: choice("vocal"), lyrics: str(undefined, 2500),
+    language: choice(...vocalLanguages), songSeconds: num(60, 90, true) }),
+);
+const musicPlaceFields = { ...musicTarget, takeId: musicTake, start: tick, laneId: str(undefined, 96),
+  mode: choice("raw", "fitted"), fxChannel: num(0, MAX_FX_CHANNEL, true) };
+const musicPlace = union(object({ ...musicPlaceFields, extend: bool }), object(musicPlaceFields));
 const musicCancel = object({ projectId: id, jobId: musicTake });
 const musicFavorite = object({ projectId: id, takeId: musicTake, favorite: bool });
 const musicFit = object({ projectId: id, takeId: musicTake, bpm: num(30, 300), downbeat: num(0, 28) });
@@ -630,7 +637,7 @@ function planMusic(input) {
   const { project, request } = musicInputs(input);
   const recipe = musicRecipe(project, request);
   return { ...recipe, seed: recipe.seed ?? "random", projectId: project.id, expectedRevision: project.revision,
-    planner: "Use the composed caption directly", pitchPreservingFit: Boolean(stretch && recipe.steady) };
+    planner: "Use the composed caption directly", pitchPreservingFit: Boolean(stretch && recipe.steady && recipe.template !== "vocal") };
 }
 function submitMusic(input) {
   const { project, request } = musicInputs(input);
@@ -651,15 +658,17 @@ async function placeMusic(input) {
   }
   const numbers = mixerChannelNumbers(project.mixers);
   const mixerId = project.mixers.find(item => numbers.get(item.id) === input.fxChannel)?.id;
-  const name = `Generated · ${recipe.template} · ${take.seed}`;
+  const vocal = recipe.template === "vocal";
+  const name = vocal ? `Vocal draft · ${take.seed}` : `Generated · ${recipe.template} · ${take.seed}`;
   const { modelDirectory: _privatePath, ...runtime } = take.provenance;
   const provenance = JSON.stringify({ model: "ACE-Step 1.5 Turbo", takeId: take.id, mode: input.mode,
     seed: take.seed, prompt: recipe.prompt, caption: recipe.caption, key: recipe.key, bpm: recipe.bpm,
-    range: [recipe.start, recipe.end], sourceProject: project.id, fit: duration ? take.fit : undefined, runtime });
+    range: [recipe.start, recipe.end], sourceProject: project.id, fit: duration ? take.fit : undefined,
+    ...(vocal ? { language: recipe.language, lyrics: recipe.lyrics, requestedSeconds: recipe.songSeconds } : {}), runtime });
   const source = await music.audio(project.id, input.takeId, input.mode);
   try {
     return await importPlaylistWav(source, { projectId: input.projectId, revision: input.expectedRevision, start: input.start,
-      mixerId, laneId: input.laneId || undefined, name, generated: { duration, frames: take.fit?.frames, provenance, licence: "ACE-Step 1.5 model (MIT); generated audio" } });
+      mixerId, laneId: input.laneId || undefined, name, fit: input.extend === true ? "extend" : undefined, generated: { duration, frames: take.fit?.frames, provenance, licence: "ACE-Step 1.5 model (MIT); generated audio" } });
   } finally { source.destroy(); }
 }
 
@@ -761,10 +770,10 @@ function composerTools() {
   };
   return [
     ...(music ? [
-      tool("music.capabilities", "Read the local Music Generation Studio modes.", object({}), () => ({ model: "ACE-Step 1.5 Turbo", modes: ["instrumental"], fitted: Boolean(stretch), qualified: false }), true),
+      tool("music.capabilities", "Read the local Music Generation Studio modes.", object({}), () => ({ model: "ACE-Step 1.5 Turbo", modes: ["instrumental", "vocal-draft"], vocalSeconds: [60, 90], fitted: Boolean(stretch), qualified: false }), true),
       tool("music.jobs", "Read generation progress and retained takes for the current project.", object({}), () => music.list(current().id), true),
       tool("music.plan", "Preview exactly how a musical brief and current Playlist range map to ACE-Step. Resolve the range and role, draft a concrete musical prompt, then call this read-only tool before generating. It does not load any model.", musicSubmit, planMusic, true),
-      tool("music.generate", "Queue an instrumental take for a Playlist range. This does not edit the Playlist. Use seed random or a fixed seed.", musicSubmit, submitMusic),
+      tool("music.generate", "Queue an instrumental take for a Playlist range or a vocal draft with exact lyrics, vocal language and a duration of 60–90 seconds. Use seed random or a fixed seed. Generation does not edit the Playlist.", musicSubmit, submitMusic),
       tool("music.cancel", "Cancel a generation job in the open project.", musicCancel, input => music.cancel(activeMusicProject(input.projectId).id, input.jobId)),
       tool("music.favorite", "Mark or unmark a saved take as a favorite in this project.", musicFavorite, input => music.favorite(activeMusicProject(input.projectId).id, input.takeId, input.favorite)),
       tool("music.fit", "Refit a take using its source BPM and manually marked downbeat in seconds.", musicFit, input => music.fit(activeMusicProject(input.projectId).id, input.takeId, input.bpm, input.downbeat)),

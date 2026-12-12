@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { barAt } from "../packages/engine/musical-grid.ts";
+import { vocalLanguages } from "../packages/engine/music/vocal-languages.ts";
 import { frameAtTick } from "../packages/engine/automation.ts";
 
 export const musicModelRoot = "/run/media/eyaln/Drive D/RAG-pipeline/models/ai-music";
@@ -24,22 +25,27 @@ const templates = {
 };
 
 export function musicRecipe(project, request) {
-  const { start, end, laneId, template, prompt, key, seed, alternatives } = request;
+  const { start, end, laneId, template, prompt, key, seed, alternatives, lyrics, language, songSeconds } = request;
+  const vocal = template === "vocal";
   const brief = prompt?.trim();
-  if (!Object.hasOwn(templates, template) || !brief || brief.length > 350 ||
+  if ((!vocal && !Object.hasOwn(templates, template)) || !brief || brief.length > 350 ||
       !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > project.end ||
       (laneId !== "" && !project.lanes.some(lane => lane.id === laneId))) throw new Error("Choose a Playlist range, track and musical brief.");
+  if (vocal && (typeof lyrics !== "string" || !lyrics.trim() || lyrics.length > 2500 || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(lyrics) ||
+      !vocalLanguages.includes(language) || !Number.isSafeInteger(songSeconds) || songSeconds < 60 || songSeconds > 90)) {
+    throw new Error("Enter lyrics, a supported vocal language and a duration of 60–90 seconds.");
+  }
   if (key && !/^[A-G](?:#|b)? (?:major|minor)$/i.test(key)) throw new Error("Use a key such as F# minor.");
   const bar = barAt(project.meter, end - 1);
   const bpm = project.tempo.findLast(point => point.tick <= start).bpm;
   if (bpm < 30 || bpm > 300) throw new Error("ACE supports tempo hints from 30 to 300 BPM.");
   const frames = frameAtTick(project.tempo, end) - frameAtTick(project.tempo, start);
   const barSeconds = (bar.end - bar.start) / project.ppq * 60 / bpm;
-  const seconds = Math.max(10, frames / 48000 + barSeconds);
-  if (seconds > 28) throw new Error("Choose a shorter range. The arrangement preview prepares at most 28 seconds per take.");
+  const seconds = vocal ? songSeconds : Math.max(10, frames / 48000 + barSeconds);
+  if (!vocal && seconds > 28) throw new Error("Choose a shorter range. The arrangement preview prepares at most 28 seconds per take.");
   const steady = !project.tempo.some(point => point.tick > start && point.tick < end);
-  const caption = [brief, `${bpm} BPM.`, key ? `${key}.` : "", templates[template]].filter(Boolean).join(" ");
-  return { start, end, laneId, template, prompt: brief, key, bpm, frames, seconds, steady, caption, seed, alternatives };
+  const caption = [brief, `${bpm} BPM.`, key ? `${key}.` : "", vocal ? "" : templates[template]].filter(Boolean).join(" ");
+  return { start, end, laneId, template, prompt: brief, key, bpm, frames, seconds, steady, caption, seed, alternatives, ...(vocal ? { lyrics, language, songSeconds } : {}) };
 }
 
 function processTake(input) {
@@ -51,7 +57,7 @@ function processTake(input) {
   });
 }
 
-async function activateBroker(donor, root, data) {
+async function activateBroker(donor, root, data, profile) {
   const load = file => import(pathToFileURL(resolve(donor, "packages/gpu/src", file)).href);
   const [{ createBroker }, { createModelTable }] = await Promise.all([load("broker.ts"), load("models.ts")]);
   const models = createModelTable(root);
@@ -61,11 +67,11 @@ async function activateBroker(donor, root, data) {
   const helperSha256 = createHash("sha256").update(await readFile(script)).digest("hex");
   const modelDirectory = resolve(root, "ace-step/checkpoints");
   const checkpoints = ["acestep-v15-turbo", "Qwen3-Embedding-0.6B", "vae"];
-  models["ace-turbo"] = { ...models["ace-turbo"], script, memoryGiB: 12, swapGiB: 4, vramGiB: 8, idleMs: 250 };
+  models["ace-turbo"] = { ...models["ace-turbo"], script, memoryGiB: 12, swapGiB: 4, vramGiB: profile === "vocal" ? 9 : 8, idleMs: 250 };
   const broker = createBroker({ dataDir: data, models, env: {
-    STUDIO_AI_MUSIC: root, FRACTAL_GPU_HELPER_ROOT: helperRoot, HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1", OMP_NUM_THREADS: "2",
+    STUDIO_AI_MUSIC: root, FRACTAL_GPU_HELPER_ROOT: helperRoot, FRACTAL_MUSIC_JOB_ROOT: resolve(data, "music-jobs"), FRACTAL_ACE_PROFILE: profile, HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1", OMP_NUM_THREADS: "2",
   }, spawn: (command, args, options) => spawn("flock", ["-n", "-F", "/tmp/fractal-heavy.lock", command, ...args], options) });
-  return { broker, provenance: { helperSha256, modelDirectory, checkpoints, steps: 8, shift: 1, planner: false, runtime: "PyTorch direct CUDA DiT" } };
+  return { broker, provenance: { helperSha256, modelDirectory, checkpoints, steps: 8, shift: 1, planner: false, runtime: profile === "vocal" ? "PyTorch CUDA DiT, encoder and VAE" : "PyTorch direct CUDA DiT" } };
 }
 
 export async function createMusicStudio({ data, folder, worklet, donor, root = musicModelRoot, isAudioBusy, connect = activateBroker, availableRam = ramAvailable }) {
@@ -88,7 +94,7 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
     }
     jobs.set(job.id, job);
   }
-  let running, activeGpu, connection, closed = false, work;
+  let running, activeGpu, connection, currentProfile, closed = false, work;
   const pathFor = (takeId, mode) => resolve(folder, `Fractal-${takeId}${mode === "fitted" ? "-fitted" : ""}.wav`);
   function get(projectId, jobId) {
     const job = jobs.get(jobId);
@@ -108,18 +114,25 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
   }
   async function generate(job) {
     const r = job.recipe;
+    const vocal = r.template === "vocal";
     await mkdir(folder, { recursive: true });
     for (const dir of [folder, directory]) {
       const disk = await statfs(dir);
       if (disk.bavail * disk.bsize < 512 * 1024 ** 2) throw new Error("Generation needs at least 512 MiB of free output space.");
     }
-    connection ??= await connect(donor, root, data);
+    const profile = vocal ? "vocal" : "loop";
+    if (connection && currentProfile !== profile) {
+      await connection.broker.close();
+      connection = undefined;
+    }
+    connection ??= await connect(donor, root, data, profile);
+    currentProfile = profile;
     const { broker, provenance } = connection;
     for (const seed of job.seeds) {
       if (closed || job.status === "cancelled") return;
       if (!(availableRam() >= minRam)) throw new Error("Generation needs 8 GiB of available RAM.");
       const takeId = randomUUID();
-      const request = { task: "text2music", caption: r.caption, seconds: r.seconds, bpm: r.bpm, key: r.key || undefined, seed, instrumental: true };
+      const request = { task: "text2music", caption: r.caption, seconds: r.seconds, bpm: r.bpm, key: r.key || undefined, seed, instrumental: !vocal };
       const gpu = broker.submit(request, { tag: { projectId: job.projectId, musicJobId: job.id } });
       const result = await new Promise(resolve => {
         let stoppedForRam = false;
@@ -160,12 +173,12 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
       const staging = `${input}.partial`;
       const fitted = pathFor(takeId, "fitted");
       const info = await lstat(source);
-      if (info.size < 44 || info.size > 12 * 1024 * 1024) throw new Error("The take WAV exceeds the preparation bounds.");
+      if (info.size < 44 || info.size > (vocal ? 40 : 12) * 1024 * 1024) throw new Error("The take WAV exceeds the preparation bounds.");
       await copyFile(source, staging, constants.COPYFILE_EXCL);
-      job.message = "Analysing audio and preparing the Playlist fit";
+      job.message = vocal ? "Analysing the song" : "Analysing audio and preparing the Playlist fit";
       try {
         const { analysis, fit } = await processTake({ input: staging, output: `${fitted}.partial`, worklet,
-          bpm: r.bpm, frames: r.steady ? r.frames : undefined });
+          bpm: r.bpm, vocal, frames: r.steady ? r.frames : undefined });
         if (job.status === "cancelled" || closed) return;
         if (fit?.frames) await rename(`${fitted}.partial`, fitted);
         await rename(staging, input);
@@ -238,6 +251,7 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
     async fit(projectId, takeId, bpm, downbeat) {
       const { job, take } = findTake(projectId, takeId);
       if (!finished.has(job.status)) throw new Error("Wait for this generation to finish before refitting a take.");
+      if (job.recipe.template === "vocal") throw new Error("Vocal drafts use original timing.");
       const output = pathFor(takeId, "fitted");
       const staging = `${output}.${randomUUID()}.tmp`;
       const r = job.recipe;

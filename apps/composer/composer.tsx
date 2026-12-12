@@ -385,11 +385,11 @@ function Composer({ initial }: { initial: State }) {
     for (let i = 1; i < 4 && end < project.end; i++) end = barAt(project.meter, end).end;
     setMusicDestination({ start: target?.start ?? first.start, end: Math.min(target?.end ?? end, project.end), laneId });
   }
-  function dropTake(takeId: string, mode: "raw" | "fitted", start: number, laneId?: string) {
+  function dropTake(takeId: string, mode: "raw" | "fitted", start: number, laneId?: string, extend = false) {
     invoke(async () => {
       const project = stateRef.current.project;
       const result = await api("music/place", { projectId: project.id, expectedRevision: project.revision,
-        takeId, mode, start, laneId: laneId ?? "", fxChannel: 0 });
+        takeId, mode, start, laneId: laneId ?? "", fxChannel: 0, ...(extend ? { extend } : {}) });
       if (result.fitRequired) throw new Error("The take extends beyond the arrangement.");
       await completePlaylistImport(result.placementId, result.warning);
     });

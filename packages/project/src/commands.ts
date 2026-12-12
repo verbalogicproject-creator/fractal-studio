@@ -1,5 +1,5 @@
 import { array, bool, choice, fail, id, jsonData, num, object, str, tick, duration, union, type Schema, type Infer } from "./schema.ts";
-import { compatibleInstrumentSettings, audioFadeSchema, audioGainDb, audioStretchPercent, clipSourceLength, clipStretch, automationPointSchema, automationSchema, moduleSchema, insertSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, type EntityKind, type Project } from "./model.ts";
+import { compatibleInstrumentSettings, audioFadeSchema, audioGainDb, audioStretchPercent, clipSourceLength, clipStretch, automationPointSchema, automationSchema, moduleSchema, insertSchema, mixerChannelNumbers, MAX_FX_CHANNEL, noteSchema, patternSchema, placementSchema, sourceSchema, targetSchema, mediaProvenance, type EntityKind, type Project } from "./model.ts";
 
 function find<T extends { id: string }>(items: T[], key: string): T {
   return items.find(x => x.id === key) ?? fail("MISSING", `entity not found: ${key}`);
@@ -272,7 +272,7 @@ export const commands = {
     loop: object({ enabled: bool, start: tick, end: duration }), end: duration,
   }), "project", null, (p, a) => { Object.assign(p, a); }),
   "media.add": define("Register portable media identity without filesystem access", object({
-    id, path: str(undefined, 1024), sha256: str("^[a-f0-9]{64}$", 64), availability: choice("available", "missing"), licence: str(), provenance: str(undefined, 2048),
+    id, path: str(undefined, 1024), sha256: str("^[a-f0-9]{64}$", 64), availability: choice("available", "missing"), licence: str(), provenance: mediaProvenance,
   }), "project", null, (p, a) => add(p.media, a)),
   "connection.add": define("Store a module-parameter cable; module admission/port eligibility is qualified in Phase3", object({ id, source: targetSchema, target: targetSchema, depth: num(-1, 1) }), "project", null, (p, a) => add(p.connections, a)),
   "connection.remove": define("Remove a parameter cable by stable identity", object({ connectionId: id }), "connection", "connectionId", (p, a) => { find(p.connections, a.connectionId); p.connections = p.connections.filter(c => c.id !== a.connectionId); }),

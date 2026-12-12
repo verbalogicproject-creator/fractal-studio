@@ -1,3 +1,13 @@
+# Milestone 3 — ACE vocal song drafts
+
+The [vocal preview](http://127.0.0.1:5265) and
+`~/.local/bin/fractal-daw-vocal-studio` open the **Signals at Dawn** demo.
+The CUDA vocal profile generated English drafts at 60 and 90 seconds within
+the RAM guard. Composer streamed audition; the placed 60-second song reopened
+with its lyrics and a byte-identical export without the worker. One undo
+removed the clip and its Playlist extension. The owner listening pass covers
+sung word accuracy and musical quality. [Test guide](docs/music-generation-preview.md)
+
 # Milestone 3 — Music Generation Studio arrangement preview
 
 The Linux Composer connects the Music Generation dock and live MCP to the

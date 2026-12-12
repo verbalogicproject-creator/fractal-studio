@@ -56,6 +56,7 @@ export async function playlistWavLayout(directory: string, hash: string) {
 
 async function verifyWav<T>(path: string, expected: string | undefined,
   operation: (file: FileHandle, layout: WavLayout, wav: PlaylistWav) => Promise<T>,
+  onSample?: (value: number, frame: number, channel: number) => void,
 ) {
   const { file, stat, layout } = await openPlaylistWav(path);
   try {
@@ -78,6 +79,7 @@ async function verifyWav<T>(path: string, expected: string | undefined,
         const peak = peaks[bin];
         for (let channel = 0; channel < count; channel++) {
           const value = Math.fround(decodeWavValue(view, i * stride + channel * bits / 8, encoding, bits));
+          onSample?.(value, frame + i, channel);
           if (value < peak[0]) peak[0] = value;
           if (value > peak[1]) peak[1] = value;
         }
@@ -92,6 +94,31 @@ async function verifyWav<T>(path: string, expected: string | undefined,
 
 export async function inspectPlaylistWav(directory: string, hash: string) {
   return verifyWav(join(directory, playlistFilename(hash)), hash, async (_file, _layout, wav) => wav);
+}
+
+export async function inspectSongTake(path: string) {
+  // Tempo and key use an excerpt. Peaks and level include the entire song.
+  const span = 15 * 48000;
+  const mono = new Float32Array(span), left = new Float32Array(span);
+  let energy = 0;
+  return verifyWav(path, undefined, async (_file, { count }, wav) => {
+    const excerpt = Math.min(wav.frames, span);
+    if (wav.rate !== 48000 || wav.frames > 95 * wav.rate) throw new Error("Song take exceeds the 48 kHz or 95-second preview bounds.");
+    let dry = 0, mixed = 0;
+    for (let i = 0; i < excerpt; i++) {
+      mono[i] /= count;
+      dry += left[i] ** 2;
+      mixed += mono[i] ** 2;
+    }
+    const rms = Math.sqrt(energy / (wav.frames * count));
+    if (rms < 0.0001) throw new Error("The generator produced silence.");
+    return { ...wav, rms, excerpt: (mixed > dry * 0.02 ? mono : left).subarray(0, excerpt) };
+  }, (value, frame, channel) => {
+    energy += value * value;
+    if (frame >= span) return;
+    if (channel === 0) left[frame] = value;
+    mono[frame] += value;
+  });
 }
 
 /** Stage raw WAV bytes in the media filesystem and validate before publishing a content-addressed name. */

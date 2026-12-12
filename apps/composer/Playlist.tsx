@@ -79,7 +79,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
   showMixer: (id: string) => void;
   routeAudio: (clip: Placement) => void;
   generate?: (range?: TimeRange, laneId?: string) => void;
-  dropTake?: (id: string, mode: "raw" | "fitted", start: number, laneId?: string) => void;
+  dropTake?: (id: string, mode: "raw" | "fitted", start: number, laneId?: string, extend?: boolean) => void;
 }) {
   const [zoom, setZoom] = useState(1), [snap, setSnap] = useState(1), [draft, setDraft] = useState<Placement>();
   const [importMixer, setImportMixer] = useState("");
@@ -363,11 +363,11 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
         const raw = event.dataTransfer.getData(takeDragType);
         if (!dropTake || !raw) return;
         event.preventDefault();
-        let take: { id: string; mode: "raw" | "fitted" };
+        let take: { id: string; mode: "raw" | "fitted"; extend?: boolean };
         try { take = JSON.parse(raw); } catch { return; }
         const at = tickAt(event.clientX, event.currentTarget.getBoundingClientRect());
         const start = Math.min(project.end - 1, snap ? snapTick(meter, at, snap) : at);
-        dropTake(take.id, take.mode, start, lane?.id);
+        dropTake(take.id, take.mode, start, lane?.id, take.extend === true);
       },
       onContextMenu(event: React.MouseEvent<HTMLDivElement>) {
         const tick = tickAt(event.clientX, event.currentTarget.getBoundingClientRect());

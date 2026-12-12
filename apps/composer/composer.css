@@ -206,3 +206,4 @@
 .music-studio .music-fit{display:flex}
 .music-fit label{max-width:92px}
 .music-length{display:grid;align-content:start;gap:4px}.music-length .music-buttons button{padding:3px 5px}
+.music-job .music-lyrics{white-space:pre-wrap}

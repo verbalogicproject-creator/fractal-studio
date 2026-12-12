@@ -37,9 +37,10 @@ export const mixerSchema = union(
   object({ ...mixerFields, fxChannel: num(1, MAX_FX_CHANNEL, true) }),
   object(mixerFields),
 );
+export const mediaProvenance = str(undefined, 8192);
 const mediaSchema = object({
   id, path: str(undefined, 1024), sha256: str("^[a-f0-9]{64}$", 64),
-  availability: choice("available", "missing"), licence: str(), provenance: str(undefined, 2048),
+  availability: choice("available", "missing"), licence: str(), provenance: mediaProvenance,
 });
 const placementFields = {
   id, laneId: id, kind: choice("pattern", "audio", "automation"), contentId: id,
