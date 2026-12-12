@@ -94,3 +94,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(fractal_midi_probe PRIVATE ALSA::ALSA Threads::Threads)
   endif()
 endif()
+
+# Optional Linux X11 editor fixture, independent of live audio.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET fractal_clap_probe)
+  find_package(X11 QUIET)
+  if(X11_FOUND)
+    add_executable(fractal_clap_editor_probe native/clap_editor_probe.cpp)
+    target_include_directories(fractal_clap_editor_probe PRIVATE "${FRACTAL_INPUTS}/clap/include")
+    target_link_libraries(fractal_clap_editor_probe PRIVATE X11::X11 Threads::Threads ${CMAKE_DL_LIBS})
+  endif()
+endif()
