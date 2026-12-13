@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { barAt } from "../packages/engine/musical-grid.ts";
+import { spliceRepaint, waveExcerpt, writeRepaintContext, rate } from "./music-repaint.mjs";
 import { vocalLanguages } from "../packages/engine/music/vocal-languages.ts";
 import { inspectPlaylistFile } from "../packages/engine/playlist-wav-store.ts";
 import { frameAtTick } from "../packages/engine/automation.ts";
@@ -74,13 +75,13 @@ async function activateBroker(donor, root, data, profile) {
   const helperSha256 = createHash("sha256").update(await readFile(script)).digest("hex");
   const modelDirectory = resolve(root, "ace-step/checkpoints");
   const checkpoints = ["acestep-v15-turbo", "Qwen3-Embedding-0.6B", "vae"];
-  models["ace-turbo"] = { ...models["ace-turbo"], script, memoryGiB: 12, swapGiB: 4, vramGiB: profile === "vocal" ? 9 : 8, idleMs: 250 };
+  models["ace-turbo"] = { ...models["ace-turbo"], script, memoryGiB: 12, swapGiB: 4, vramGiB: ["vocal", "repaint"].includes(profile) ? 9 : 8, idleMs: 250 };
   if (separating) models.demucs = { ...models.demucs, script, memoryGiB: 8, vramGiB: 3, idleMs: 250 };
   const broker = createBroker({ dataDir: data, models, env: {
     STUDIO_AI_MUSIC: root, FRACTAL_GPU_HELPER_ROOT: helperRoot, FRACTAL_MUSIC_JOB_ROOT: resolve(data, "music-jobs"), FRACTAL_ACE_PROFILE: profile, HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1", OMP_NUM_THREADS: "2",
   }, spawn: (command, args, options) => spawn("flock", ["-n", "-F", "/tmp/fractal-heavy.lock", command, ...args], options) });
   return { broker, provenance: separating ? { helperSha256, runtime: "Demucs CUDA", model: "htdemucs_ft",
-    overlap: 0.25, segmentSeconds: 6, shifts: 0 } : { helperSha256, modelDirectory, checkpoints, steps: 8, shift: 1, planner: false, runtime: profile === "vocal" ? "PyTorch CUDA DiT, encoder and VAE" : "PyTorch direct CUDA DiT" } };
+    overlap: 0.25, segmentSeconds: 6, shifts: 0 } : { helperSha256, modelDirectory, checkpoints, steps: 8, shift: 1, planner: false, runtime: ["vocal", "repaint"].includes(profile) ? "PyTorch CUDA DiT, encoder and VAE" : "PyTorch direct CUDA DiT" } };
 }
 
 export async function createMusicStudio({ data, folder, worklet, donor, root = musicModelRoot, isAudioBusy, connect = activateBroker, availableRam = ramAvailable }) {
@@ -153,7 +154,7 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
         if (finished.has(value.status)) return finish(value);
         if (job.status !== "cancelled") {
           job.status = value.status;
-          job.progress = Math.round((job.takes.length + value.progress) / (job.seeds?.length ?? 1) * 100);
+          job.progress = Math.round(((job.repaint?.variants.length ?? job.takes.length) + value.progress) / (job.seeds?.length ?? 1) * 100);
           job.message = value.reason || value.stage || value.status;
         }
       };
@@ -237,6 +238,46 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
         parts: staged.map(({ role, sha256 }) => ({ role, sha256 })), provenance: { ...provenance, ...result.meta } };
     } finally { await unlink(staging).catch(error => { if (error.code !== "ENOENT") throw error; }); }
   }
+  function repaintSource(edit) {
+    if (!/^[a-f0-9]{64}$/.test(edit.sourceSha256)) throw new Error("Invalid replacement source identity.");
+    return resolve(data, "media", `${edit.sourceSha256}.wav`);
+  }
+  async function repaint(job) {
+    const edit = job.repaint;
+    const { broker, provenance } = await useBroker("repaint");
+    const snapshot = resolve(directory, `${job.id}-original.wav`);
+    const context = resolve(directory, `${job.id}-context.wav`);
+    try {
+      await copyFile(repaintSource(edit), snapshot, constants.COPYFILE_EXCL);
+      await inspectPlaylistFile(snapshot, edit.sourceSha256);
+      await writeRepaintContext(snapshot, edit.contextStart, edit.contextEnd, context);
+      for (const seed of job.seeds) {
+        const request = { task: "repaint", caption: edit.prompt, src: context, seed,
+          start: (edit.firstFrame - edit.contextStart) / rate, end: (edit.lastFrame - edit.contextStart) / rate };
+        const run = await runGpu(job, broker, { ...request, bpm: edit.bpm });
+        if (!run) return;
+        const { gpu, result } = run;
+        const candidate = resolve(data, "gpu/outputs", gpu.id, "main.wav");
+        if (result.files.find(file => file.role === "main")?.path !== candidate) {
+          throw new Error("The worker did not return a replacement WAV.");
+        }
+        const id = randomUUID();
+        const output = pathFor(id, "raw");
+        const staging = `${output}.partial`;
+        try {
+          job.message = "Blending the selected section";
+          await spliceRepaint(snapshot, candidate, staging, edit);
+          if (closed || job.status === "cancelled") return;
+          const audio = await inspectPlaylistFile(staging);
+          await rename(staging, output);
+          edit.variants.push({ id, seed, sha256: audio.sha256, provenance: { ...provenance, ...result.meta } });
+          await save(job);
+        } finally { await unlink(staging).catch(error => { if (error.code !== "ENOENT") throw error; }); }
+      }
+    } finally {
+      for (const path of [snapshot, context]) await unlink(path).catch(error => { if (error.code !== "ENOENT") throw error; });
+    }
+  }
   function pump() {
     if (closed || running || isAudioBusy()) return;
     const job = [...jobs.values()].find(job => job.status === "queued");
@@ -244,7 +285,7 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
     running = job;
     work = (async () => {
       try {
-        await (job.stem ? separate(job) : generate(job));
+        await (job.stem ? separate(job) : job.repaint ? repaint(job) : generate(job));
         await connection?.broker.unload();
         if (job.status !== "cancelled") {
           job.status = closed ? "cancelled" : "done";
@@ -272,6 +313,12 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
     jobs.set(job.id, job);
     return job;
   }
+  function replacement(projectId, jobId, variantId) {
+    const job = get(projectId, jobId);
+    const variant = job.repaint?.variants.find(variant => variant.id === variantId);
+    if (!variant) throw new Error("This replacement take is unavailable.");
+    return { edit: job.repaint, variant, path: pathFor(variant.id, "raw") };
+  }
   function stemPart(projectId, jobId, role) {
     const job = get(projectId, jobId);
     const part = job.status === "done" && job.stem?.parts.find(part => part.role === role);
@@ -286,6 +333,21 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
       const seeds = [recipe.seed ?? randomInt(2 ** 31)];
       if (recipe.alternatives === 2) seeds.push((seeds[0] + 1) % 2 ** 31);
       return enqueue(project, { recipe, seeds });
+    },
+    async repaint(project, edit, seed, alternatives) {
+      const first = seed ?? randomInt(2 ** 31);
+      const seeds = alternatives === 2 ? [first, (first + 1) % 2 ** 31] : [first];
+      return enqueue(project, { repaint: { ...edit, variants: [] }, seeds });
+    },
+    replacement,
+    async replacementAudio(projectId, jobId, variantId) {
+      const { edit, path } = replacement(projectId, jobId, variantId);
+      return waveExcerpt(path, edit.contextStart, edit.contextEnd);
+    },
+    async originalEditAudio(projectId, jobId) {
+      const { repaint: edit } = get(projectId, jobId);
+      if (!edit) throw new Error("This replacement job is unavailable.");
+      return waveExcerpt(repaintSource(edit), edit.contextStart, edit.contextEnd);
     },
     async split(project, source, split) { return enqueue(project, { stem: { source, split, parts: [] } }); },
     stemPart,

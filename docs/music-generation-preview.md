@@ -104,6 +104,34 @@ without Demucs. Listen to the isolated voice and room left for new
 instruments in `~/Downloads/Fractal-Music-Generation-Studio/Signals-at-Dawn-Stems/`.
 Separation bleed and musical fit remain for the listening pass.
 
+## Replace Selected Section
+
+Open [the section replacement preview](http://127.0.0.1:5269) or
+`~/.local/bin/fractal-daw-repaint-studio`. Select bars inside a Playlist
+audio clip, right-click the clip, choose **Replace selected section…**,
+and describe the change. The Music Generation dock queues two alternatives.
+Audition the original and either replacement with surrounding audio.
+**Apply take** swaps the clip's source media with one Undo entry. The preview
+has take A applied. Undo restores the source and makes both takes available
+to apply.
+
+The first version accepts an unstretched 48 kHz Playlist WAV and a section
+2–28 seconds long. The worker receives the selected raw audio with up to four
+seconds of context on each side and an explicit ACE repaint mask. Fractal
+splices only the selected source frames with a 35 ms fade inside each boundary.
+The clip ID, placement, trim, gain, and routing stay intact. Other placements
+of the original WAV keep their original media. Applying a take after the
+source or section timing changes requires generating it again. MCP provides
+`fractal.live.music.repaint` and `fractal.live.music.repaint.commit`.
+
+On the RTX 3060, two takes regenerated bars 17–24 of **Signals at Dawn**.
+The native 60-second WAV was byte-identical to the original before and after
+the marked range, and the full render matched after Undo. Browser auditions,
+sandboxed desktop switching to the second take, and portable reopening and
+export without ACE passed. The comparison WAVs and collection are in
+`~/Downloads/Fractal-Music-Generation-Studio/Signals-at-Dawn-Section-Edit/`.
+Musical preference and transition quality remain for listening.
+
 ## Launch options
 
 Run `~/.local/bin/fractal-daw-music-studio` for the local desktop copy or open
@@ -136,7 +164,7 @@ Raw/fitted WAVs and the native four-bar arrangement mix are under
 
 The separate fixture walkthrough covered browser audition, generated media
 placement, live MCP discovery and take list, undo, and byte-identical portable
-reopen/export with the worker absent. The seeded shift comparison, GGUF evaluation, MiniMax and context edits remain open. Owner listening and Windows are separate.
+reopen/export with the worker absent. The seeded shift comparison, GGUF evaluation, MiniMax, reference variations, and extension remain open. Owner listening and Windows are separate.
 
 
 The recorded qualification used the following local ACE-Step checkpoint

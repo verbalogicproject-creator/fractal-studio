@@ -48,10 +48,14 @@ async function openPlaylistWav(path: string) {
   } catch (error) { await file.close(); throw error; }
 }
 
-export async function playlistWavLayout(directory: string, hash: string) {
-  const { file, stat, layout } = await openPlaylistWav(join(directory, playlistFilename(hash)));
+export async function playlistWavFileLayout(path: string) {
+  const { file, stat, layout } = await openPlaylistWav(path);
   await file.close();
   return { ...layout, byteLength: stat.size };
+}
+
+export function playlistWavLayout(directory: string, hash: string) {
+  return playlistWavFileLayout(join(directory, playlistFilename(hash)));
 }
 
 async function verifyWav<T>(path: string, expected: string | undefined,

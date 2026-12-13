@@ -20,6 +20,7 @@ import { automationGrid, frameAtTick, replaceTouch, splitAutomationPoint, tickAt
 import { barAt, meterSegments } from "../packages/engine/musical-grid.ts";
 import { createAssetLibrary, convertAudioUpload, withPlaylistAudio } from "./composer-assets.mjs";
 import { vocalLanguages } from "../packages/engine/music/vocal-languages.ts";
+import { repaintLimits, rate as repaintRate } from "./music-repaint.mjs";
 import { createMusicStudio, musicRecipe, stemLabels } from "./composer-music.mjs";
 import { createComposerMcp } from "./composer-mcp-bridge.ts";
 import { MAX_FRAME_BYTES } from "../packages/project/src/mcp.ts";
@@ -627,6 +628,10 @@ const splitFields = { ...musicTarget, split: choice("two", "four") };
 const musicSplit = union(object({ ...splitFields, placementId: id }), object({ ...splitFields, takeId: musicTake, mode: choice("raw", "fitted") }));
 const musicPlaceStems = object({ ...musicTarget, jobId: musicTake, roles: array(stemRole, 4), muteOriginal: bool });
 
+const musicRepaint = object({ ...musicTarget, placementId: id, start: tick, end: tick, prompt: str(undefined, 350),
+  seed: union(num(0, 2 ** 31 - 1, true), choice("random")), alternatives: num(1, 2, true) });
+const musicReplace = object({ ...musicTarget, jobId: musicTake, variantId: musicTake });
+
 function activeMusicProject(projectId, expectedRevision) {
   const project = app.snapshot();
   if (project.id !== projectId || (expectedRevision !== undefined && project.revision !== expectedRevision)) {
@@ -755,6 +760,71 @@ async function placeMusicStems(input) {
   return { ...receipt, placementId: placements[0], placementIds: placements, warning };
 }
 
+async function repaintGeometry(project, placementId, start, end) {
+  const clip = project.placements.find(clip => clip.id === placementId && "audio" in clip);
+  const media = clip && project.media.find(item => item.id === clip.contentId);
+  if (!clip || !media || media.availability !== "available" || media.path !== `media/${media.sha256}.wav` ||
+      start < clip.start || end > clip.start + clip.duration || end <= start) {
+    throw new Error("Select a range inside a single available Playlist audio clip.");
+  }
+  if (clipStretch(clip.audio) !== 100) throw new Error("Use an unstretched WAV for section replacement.");
+  const layout = await playlistWavLayout(residentDirectory, media.sha256);
+  if (layout.rate !== repaintRate) throw new Error("Section replacement currently uses 48 kHz Playlist WAVs.");
+  const startFrame = frameAtTick(project.tempo, clip.start);
+  const offset = Math.round(clip.offset * 60 * repaintRate / (project.ppq * clip.audio.sourceBpm));
+  const firstFrame = offset + frameAtTick(project.tempo, start) - startFrame;
+  const lastFrame = offset + frameAtTick(project.tempo, end) - startFrame;
+  const sourceEnd = Math.min(layout.frames, offset + frameAtTick(project.tempo, clip.start + clip.duration) - startFrame);
+  const size = lastFrame - firstFrame;
+  if (size < repaintLimits.minFrames || size > repaintLimits.maxFrames || lastFrame > sourceEnd) {
+    throw new Error("Select 2–28 seconds within the clip’s available audio.");
+  }
+  const bpm = project.tempo.findLast(point => point.tick <= start).bpm;
+  if (bpm < 30 || bpm > 300) throw new Error("ACE supports tempo hints from 30 to 300 BPM.");
+  return { placementId, contentId: media.id, sourceSha256: media.sha256, start, end, firstFrame, lastFrame,
+    contextStart: Math.max(offset, firstFrame - repaintLimits.contextFrames),
+    contextEnd: Math.min(sourceEnd, lastFrame + repaintLimits.contextFrames), bpm };
+}
+async function submitMusicRepaint(input) {
+  const project = activeMusicProject(input.projectId, input.expectedRevision);
+  const prompt = input.prompt.trim();
+  if (!prompt) throw new Error("Describe the change to the selected section.");
+  const edit = await repaintGeometry(project, input.placementId, input.start, input.end);
+  const clip = project.placements.find(item => item.id === input.placementId);
+  const label = project.lanes.find(lane => lane.id === clip.laneId).name;
+  return music.repaint(project, { ...edit, prompt, label },
+    input.seed === "random" ? undefined : input.seed, input.alternatives);
+}
+async function commitMusicRepaint(input) {
+  const project = activeMusicProject(input.projectId, input.expectedRevision);
+  const { edit, variant, path } = music.replacement(project.id, input.jobId, input.variantId);
+  const current = await repaintGeometry(project, edit.placementId, edit.start, edit.end);
+  if (Object.keys(current).some(key => current[key] !== edit[key])) {
+    throw new Error("The source or selected timing changed. Regenerate for its current placement.");
+  }
+  const file = createReadStream(path, { flags: constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) });
+  let collected;
+  try { collected = await collectPlaylistWav(residentDirectory, file, undefined, variant.sha256); }
+  finally { file.destroy(); }
+  const { filename, sample } = collected;
+  rememberWaveform(sample.sha256, Promise.resolve(sample));
+  const original = project.media.find(item => item.id === edit.contentId);
+  const previous = project.media.find(item => item.path === `media/${filename}`);
+  const contentId = previous?.id ?? `media-${sample.sha256}`;
+  const { modelDirectory: _privatePath, ...worker } = variant.provenance;
+  const commands = previous ? [] : [{ type: "media.add", args: { id: contentId, path: `media/${filename}`, sha256: sample.sha256,
+    availability: "available", licence: original.licence, provenance: JSON.stringify({ name: `${edit.label} · Edited`.slice(0, 120),
+      operation: "ACE-Step section replacement", worker, seed: variant.seed, prompt: edit.prompt, sourceSha256: edit.sourceSha256,
+      sourceFrames: [edit.firstFrame, edit.lastFrame], ticks: [edit.start, edit.end], variantId: variant.id }) } }];
+  commands.push({ type: "audio.replaceSource", args: { placementId: edit.placementId, expectedContentId: edit.contentId, contentId } });
+  await releaseTouch();
+  if (native && !native.dead) { nativeStatus = await native.send("pause"); preparedRevision = -1; }
+  const receipt = await app.execute({ projectId: project.id, expectedRevision: project.revision, key: `repaint-${randomUUID()}`,
+    label: "Replace selected audio section", operation: "edit", commands });
+  try { await persist(); } catch (error) { warning = `Replacement kept in memory: ${error.message}`; }
+  return { ...receipt, placementId: edit.placementId, warning };
+}
+
 async function withMcpInbox(file, extension, consume) {
   if (!file.toLowerCase().endsWith(extension) || basename(file) !== file || /[\\/\x00-\x1f]/.test(file)) {
     throw new Error(`Provide a ${extension} filename in the project media-inbox`);
@@ -853,7 +923,7 @@ function composerTools() {
   };
   return [
     ...(music ? [
-      tool("music.capabilities", "Read the local Music Generation Studio modes.", object({}), () => ({ model: "ACE-Step 1.5 Turbo", modes: ["instrumental", "vocal-draft", "stems"], vocalSeconds: [60, 90], fitted: Boolean(stretch), qualified: false }), true),
+      tool("music.capabilities", "Read the local Music Generation Studio modes.", object({}), () => ({ model: "ACE-Step 1.5 Turbo", modes: ["instrumental", "vocal-draft", "stems", "repaint"], vocalSeconds: [60, 90], fitted: Boolean(stretch), qualified: false }), true),
       tool("music.jobs", "Read generation progress and retained takes for the current project.", object({}), () => music.list(current().id), true),
       tool("music.plan", "Preview exactly how a musical brief and current Playlist range map to ACE-Step. Resolve the range and role, draft a concrete musical prompt, then call this read-only tool before generating. It does not load any model.", musicSubmit, planMusic, true),
       tool("music.generate", "Queue an instrumental take for a Playlist range or a vocal draft with exact lyrics, vocal language and a duration of 60–90 seconds. Use seed random or a fixed seed. Generation does not edit the Playlist.", musicSubmit, submitMusic),
@@ -862,6 +932,8 @@ function composerTools() {
       tool("music.fit", "Refit a take using its source BPM and manually marked downbeat in seconds.", musicFit, input => music.fit(activeMusicProject(input.projectId).id, input.takeId, input.bpm, input.downbeat)),
       tool("music.split", "Separate a generated take or Playlist audio clip into vocals and backing or four stems.", musicSplit, splitMusic),
       tool("music.stems.place", "Place selected separated stems on aligned Playlist tracks with optional original clip mute.", musicPlaceStems, placeMusicStems),
+      tool("music.repaint", "Generate alternatives for a selected range inside one unstretched 48 kHz Playlist WAV. The existing clip stays untouched until commit.", musicRepaint, submitMusicRepaint),
+      tool("music.repaint.commit", "Apply one generated section to its original clip in a single undoable edit.", musicReplace, commitMusicRepaint),
       tool("music.place", "Collect a saved generated take at a Playlist tick and FX strip in one undoable edit.", musicPlace, placeMusic),
     ] : []),
     tool("state", "Read the active Composer session, revision, selection, undo and numbered FX strips.", object({}), session, true),
@@ -1021,6 +1093,15 @@ async function handle(request, response) {
     return json(response, 200, { peaks });
   }
   if (music && request.method === "GET" && request.url === "/api/music/jobs") return json(response, 200, music.list(app.snapshot().id));
+  if (music && request.method === "GET" && request.url.startsWith("/api/music/repaint-audio?")) {
+    const query = new URL(request.url, origin).searchParams;
+    const jobId = musicTake.parse(query.get("jobId")), id = app.snapshot().id;
+    const candidate = query.get("variantId");
+    const { stream, length } = candidate === null ? await music.originalEditAudio(id, jobId)
+      : await music.replacementAudio(id, jobId, musicTake.parse(candidate));
+    response.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": length, "Cache-Control": "no-store" });
+    return pipeline(stream, response);
+  }
   if (music && request.method === "GET" && request.url.startsWith("/api/music/stem-audio?")) {
     const query = new URL(request.url, origin).searchParams;
     const source = await music.stemAudio(app.snapshot().id, musicTake.parse(query.get("jobId")), stemRole.parse(query.get("role")));
@@ -1100,6 +1181,8 @@ async function handle(request, response) {
       return json(response, 200, { opened: true, warning });
     }
     const input = JSON.parse((await readBody(request, 4 * 1024 * 1024)).toString("utf8"));
+    if (music && url.pathname === "/api/music/repaint") return json(response, 202, await submitMusicRepaint(musicRepaint.parse(input)));
+    if (music && url.pathname === "/api/music/repaint/commit") return json(response, 200, await commitMusicRepaint(musicReplace.parse(input)));
     if (music && url.pathname === "/api/music/split") return json(response, 202, await splitMusic(musicSplit.parse(input)));
     if (music && url.pathname === "/api/music/stems/place") return json(response, 200, await placeMusicStems(musicPlaceStems.parse(input)));
     if (music && url.pathname === "/api/music/generate") return json(response, 202, await submitMusic(musicSubmit.parse(input)));

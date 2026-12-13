@@ -385,6 +385,17 @@ function Composer({ initial }: { initial: State }) {
     for (let i = 1; i < 4 && end < project.end; i++) end = barAt(project.meter, end).end;
     setMusicDestination({ start: target?.start ?? first.start, end: Math.min(target?.end ?? end, project.end), laneId });
   }
+  function replaceSection(clip: Placement, range: TimeRange) {
+    setQuickEdit({ kind: "text", title: "Replace selected section", label: "Describe the change",
+      value: "", maxLength: 350, apply: prompt => invoke(async () => {
+        const project = stateRef.current.project;
+        await api("music/repaint", { projectId: project.id, expectedRevision: project.revision, placementId: clip.id,
+          ...range, prompt, seed: "random", alternatives: 2 });
+        openMusic(range, clip.laneId);
+        setNotice("Section replacement queued.");
+      }),
+    });
+  }
   function splitStems(clip: Placement) {
     setQuickEdit({ kind: "choice", title: "Split stems", label: "Separation",
       choices: [{ value: "two", label: "Vocals + Backing" }, { value: "four", label: "Vocals / Drums / Bass / Other" }],
@@ -904,7 +915,8 @@ function Composer({ initial }: { initial: State }) {
             publishWorkspace(section ? [{ kind: "section", id: section.id }] : [], "playlist", range);
           }} select={selectPlacement} open={openPlacement} busy={busy}
           setQuickEdit={setQuickEdit} playback={playPlaylist} exportRange={range => invoke(() => exportWav(range))}
-          showMixer={showMixer} routeAudio={routeAudio} splitStems={state.music ? splitStems : undefined} generate={state.music ? openMusic : undefined}
+          showMixer={showMixer} routeAudio={routeAudio} splitStems={state.music ? splitStems : undefined}
+          replaceSection={state.music ? replaceSection : undefined} generate={state.music ? openMusic : undefined}
           dropTake={state.music ? dropTake : undefined}
           stretchAvailable={state.stretch} importAudio={state.samples ? (file, start, mixerId, laneId) => invoke(() => importAudio(file, start, mixerId, laneId)) : undefined}
           submit={(edits, label, placementId) => invoke(() => submitPlaylist(edits, label, placementId))} menu={menuHandlers} playTick={playTick ?? 0} playing={playTick !== undefined}/>

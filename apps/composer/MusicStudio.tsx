@@ -24,7 +24,10 @@ type MusicJob = JobStatus & {
   takes: Take[];
 };
 type StemJob = JobStatus & { stem: { source: { label: string; placementId?: string }; split: "two" | "four"; parts: { role: StemRole }[] } };
-type Job = MusicJob | StemJob;
+type RepaintJob = JobStatus & { repaint: TimeRange & { label: string; prompt: string; placementId: string; contentId: string;
+  variants: { id: string; seed: number; sha256: string }[] };
+};
+type Job = MusicJob | StemJob | RepaintJob;
 
 function StemCard({ job, busy, hasJobs, audition, place, cancel }: {
   job: StemJob; busy: boolean; hasJobs: boolean; audition: (role: StemRole) => void;
@@ -257,6 +260,38 @@ export function MusicStudio({ project, destination, close, api, placed, stopTran
             await placed(result.placementId, result.warning);
           })}
           cancel={() => void act(async () => { await api("music/cancel", { projectId, jobId: job.id }); })}/>;
+        if ("repaint" in job) {
+          if (onlyFavorites) return null;
+          const edit = job.repaint;
+          const current = project.placements.find(clip => clip.id === edit.placementId);
+          const canApply = current?.contentId === edit.contentId;
+          const currentHash = project.media.find(media => media.id === current?.contentId)?.sha256;
+          const hasAppliedTake = edit.variants.some(variant => variant.sha256 === currentHash);
+          const preview = `/api/music/repaint-audio?jobId=${job.id}`;
+          return <section className="music-job" aria-label={`Section replacement for ${edit.label}`} key={job.id}>
+            <div className="music-job-title"><strong>Section replacement · {edit.label}</strong><span>{job.status}</span></div>
+            <p>Bars {barAt(project.meter, edit.start).number}–{barAt(project.meter, edit.end - 1).number} · {edit.prompt}</p>
+            {job.message && <p>{job.message}</p>}
+            {!terminal.has(job.status) && <div className="music-buttons"><progress max={100} value={job.progress}/>
+              <button type="button" disabled={busy} onClick={() => void act(async () => { await api("music/cancel", { projectId, jobId: job.id }); })}>Cancel</button>
+            </div>}
+            {edit.variants.length > 0 && <>
+              <div className="music-buttons">
+                <button type="button" disabled={busy || hasJobs} onClick={() => void act(() => auditionStream(preview, 0.8))}>Audition original</button>
+              </div>
+              {edit.variants.map((variant, index) => <div className="music-stem-row" key={variant.id}>
+                <button type="button" disabled={busy || hasJobs} onClick={() => void act(() =>
+                  auditionStream(`${preview}&variantId=${variant.id}`, 0.8))}>Audition replacement {index + 1}</button>
+                <button type="button" disabled={busy || hasJobs || !canApply} onClick={() => void act(async () => {
+                  const result = await api("music/repaint/commit", { ...expect, jobId: job.id, variantId: variant.id });
+                  await placed(result.placementId, result.warning);
+                })}>Apply take {index + 1}</button>
+              </div>)}
+              {!canApply && <p>{hasAppliedTake ? "Undo the current replacement to try another take."
+                : "The clip’s source changed. Generate a replacement for the current source."}</p>}
+            </>}
+          </section>;
+        }
         const song = job.recipe.template === "vocal";
         const visible = job.takes.filter(take => !onlyFavorites || take.favorite);
         if (onlyFavorites && !visible.length) return null;

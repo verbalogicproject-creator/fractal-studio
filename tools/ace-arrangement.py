@@ -17,7 +17,8 @@ from studio_gpu import out_file, serve  # noqa: E402
 
 SHIFT = 1.0
 STEPS = 8
-VOCAL_PROFILE = os.environ.get("FRACTAL_ACE_PROFILE") == "vocal"
+PROFILE = os.environ.get("FRACTAL_ACE_PROFILE", "loop")
+RESIDENT_PROFILE = PROFILE in ("vocal", "repaint")
 
 
 def load():
@@ -33,22 +34,22 @@ def load():
     ordinary_load = AutoModel.from_pretrained
 
     def load_checkpoint(path, *args, **kwargs):
-        if Path(path).name == "acestep-v15-turbo" or (VOCAL_PROFILE and Path(path).name == "Qwen3-Embedding-0.6B"):
+        if Path(path).name == "acestep-v15-turbo" or (RESIDENT_PROFILE and Path(path).name == "Qwen3-Embedding-0.6B"):
             kwargs.update(device_map={"": 0}, low_cpu_mem_usage=True)
-        if VOCAL_PROFILE and Path(path).name == "Qwen3-Embedding-0.6B":
+        if RESIDENT_PROFILE and Path(path).name == "Qwen3-Embedding-0.6B":
             kwargs["dtype"] = torch.bfloat16
         return ordinary_load(path, *args, **kwargs)
 
     with ExitStack() as patches:
         patches.enter_context(patch.object(AutoModel, "from_pretrained", side_effect=load_checkpoint))
-        if VOCAL_PROFILE:
+        if RESIDENT_PROFILE:
             # Keep the VAE and encoder on CUDA during long renders, avoiding
             # the repeated full-precision host copies used by the loop profile.
             vae_load = AutoencoderOobleck.from_pretrained
             patches.enter_context(patch.object(AutoencoderOobleck, "from_pretrained",
                 side_effect=lambda path: vae_load(path, torch_dtype=torch.bfloat16, device_map={"": 0})))
         message, ok = handler.initialize_service(project_root=str(root),
-            config_path="acestep-v15-turbo", device="cuda", offload_to_cpu=not VOCAL_PROFILE)
+            config_path="acestep-v15-turbo", device="cuda", offload_to_cpu=not RESIDENT_PROFILE)
     if not ok:
         raise RuntimeError(message)
     return handler
@@ -72,20 +73,40 @@ def vocal_inputs(out_dir):
 
 
 def generate(handler, task, out_dir, progress, cancelled):
-    from acestep.inference import GenerationConfig, GenerationParams, generate_music
+    from acestep.inference import GenerationParams
 
     instrumental = task["instrumental"]
-    if VOCAL_PROFILE == instrumental:
+    if (PROFILE == "vocal") == instrumental:
         raise ValueError("The task does not match the loaded ACE profile.")
     lyrics, language = ("[Instrumental]", "unknown") if instrumental else vocal_inputs(out_dir)
     params = GenerationParams(task_type="text2music", caption=task["caption"], lyrics=lyrics,
         vocal_language=language, instrumental=instrumental, bpm=task["bpm"], keyscale=task.get("key") or "", duration=task["seconds"],
         seed=task["seed"], thinking=False, use_cot_caption=False, use_cot_metas=False,
         use_cot_language=False, inference_steps=STEPS, guidance_scale=1.0, shift=SHIFT)
+    return render(handler, task, params, out_dir, progress, cancelled)
+
+
+def repaint(handler, task, out_dir, progress, cancelled):
+    from acestep.inference import GenerationParams
+
+    if PROFILE != "repaint":
+        raise ValueError("Repaint requires the ACE editing profile.")
+    params = GenerationParams(task_type="repaint", caption=task["caption"], lyrics="",
+        src_audio=task["src"], repainting_start=task["start"], repainting_end=task["end"],
+        chunk_mask_mode="explicit", repaint_mode="balanced", repaint_strength=0.5,
+        enable_normalization=False, bpm=task["bpm"], keyscale=task.get("key") or "",
+        seed=task["seed"], thinking=False, use_cot_caption=False, use_cot_metas=False,
+        use_cot_language=False, inference_steps=STEPS, guidance_scale=1.0, shift=SHIFT)
+    return render(handler, task, params, out_dir, progress, cancelled)
+
+
+def render(handler, task, params, out_dir, progress, cancelled):
+    from acestep.inference import GenerationConfig, generate_music
+
     # Fractal stores the exact lyrics and disables the LM rewrite. Reject an
     # oversized lyric rather than silently letting ACE truncate its token tail.
-    if not instrumental:
-        text = handler._format_lyrics(lyrics, language)
+    if params.lyrics and not params.instrumental:
+        text = handler._format_lyrics(params.lyrics, params.vocal_language)
         if len(handler.text_tokenizer(text, truncation=False)["input_ids"]) > 2048:
             raise ValueError("These lyrics exceed ACE's 2048-token input limit.")
     config = GenerationConfig(batch_size=1, audio_format="wav", use_random_seed=False, seeds=[task["seed"]])
@@ -99,8 +120,8 @@ def generate(handler, task, out_dir, progress, cancelled):
     path = os.path.join(out_dir, "main.wav")
     shutil.move(result.audios[0]["path"], path)
     shutil.rmtree(work)
-    return [out_file(path)], {"seed": task["seed"], "engineVersion": "ACE-Step 1.5 Turbo, vocal CUDA" if VOCAL_PROFILE else "ACE-Step 1.5 Turbo, direct CUDA DiT"}
+    return [out_file(path)], {"seed": task["seed"], "engineVersion": f"ACE-Step 1.5 Turbo, {PROFILE} CUDA" if RESIDENT_PROFILE else "ACE-Step 1.5 Turbo, direct CUDA DiT"}
 
 
 if __name__ == "__main__":
-    serve("ace-turbo", load, {"text2music": generate})
+    serve("ace-turbo", load, {"text2music": generate, "repaint": repaint})

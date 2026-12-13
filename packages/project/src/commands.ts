@@ -219,6 +219,15 @@ export const commands = {
     clip.offset = start;
     clip.duration = Math.min(p.end - clip.start, length - start, Math.max(1, end - start));
   }),
+  "audio.replaceSource": define("Swap one audio clip to a collected replacement while preserving its placement", object({
+    placementId: id, expectedContentId: id, contentId: id,
+  }), "placement", "placementId", (p, a) => {
+    const clip = find(p.placements, a.placementId);
+    if (!("audio" in clip)) fail("UNAVAILABLE", "Audio clip replacement is unavailable");
+    if (clip.contentId !== a.expectedContentId) fail("CONFLICT", "The clip source changed");
+    find(p.media, a.contentId);
+    clip.contentId = a.contentId;
+  }),
   "audio.mute": define("Mute a single Playlist audio clip without muting its FX strip", object({
     placementId: id, muted: bool,
   }), "placement", "placementId", (p, a) => {

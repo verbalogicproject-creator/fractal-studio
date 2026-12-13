@@ -67,7 +67,7 @@ function ClipPreview({ project, clip, peaks }: { project: Project; clip: Placeme
   </svg>;
 }
 
-export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing, importAudio, stretchAvailable, setQuickEdit, playback, exportRange, showMixer, routeAudio, splitStems, generate, dropTake }: {
+export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing, importAudio, stretchAvailable, setQuickEdit, playback, exportRange, showMixer, routeAudio, splitStems, replaceSection, generate, dropTake }: {
   project: Project; chosenId?: string; range?: TimeRange; busy: boolean;
   onRange: (range?: TimeRange) => void; select: (clip: Placement, range?: TimeRange) => void; open: (clip: Placement) => void;
   submit: (commands: Command[], label: string, placementId?: string) => void; menu: Menu; playTick: number; playing: boolean;
@@ -79,6 +79,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
   showMixer: (id: string) => void;
   routeAudio: (clip: Placement) => void;
   splitStems?: (clip: Placement) => void;
+  replaceSection?: (clip: Placement, range: TimeRange) => void;
   generate?: (range?: TimeRange, laneId?: string) => void;
   dropTake?: (id: string, mode: "raw" | "fitted", start: number, laneId?: string, extend?: boolean) => void;
 }) {
@@ -519,6 +520,9 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
                     { label: "Route to FX…", disabled: busy, run: () => routeAudio(clip) },
                   ] : []),
                   ...("audio" in clip ? [
+                    ...(replaceSection ? [{ label: "Replace selected section…",
+                      disabled: busy || !range || range.start < clip.start || range.end > clip.start + clip.duration || clipStretch(clip.audio) !== 100,
+                      run: () => { if (range) replaceSection(clip, range); } }] : []),
                     ...(splitStems ? [{ label: "Split stems…", disabled: busy, run: () => splitStems(clip) }] : []),
                     { label: muted ? "Unmute clip" : "Mute clip", disabled: busy,
                       run: () => submit([{ type: "audio.mute", args: { placementId: clip.id, muted: !muted } }], muted ? "Unmute clip" : "Mute clip") },

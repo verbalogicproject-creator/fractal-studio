@@ -1,3 +1,13 @@
+# Milestone 3 — Replace Selected Section
+
+The [section preview](http://127.0.0.1:5269) and
+`~/.local/bin/fractal-daw-repaint-studio` open **Signals at Dawn** with the
+first alternative applied at bars 17–24. ACE produced two replacements.
+The native WAV stayed byte-identical outside the selection. Undo restored
+the original, and portable reopen/export passed without ACE. Browser and
+sandboxed Desktop audition or apply were exercised.
+[Section test guide](docs/music-generation-preview.md#replace-selected-section)
+
 # Milestone 3 — Demucs stem separation
 
 The [stem preview](http://127.0.0.1:5267) and
