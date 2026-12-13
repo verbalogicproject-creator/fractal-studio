@@ -207,3 +207,7 @@
 .music-fit label{max-width:92px}
 .music-length{display:grid;align-content:start;gap:4px}.music-length .music-buttons button{padding:3px 5px}
 .music-job .music-lyrics{white-space:pre-wrap}
+
+.playlist-clip.clip-muted{opacity:.52}
+.music-stem-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:5px 0}
+.music-split{margin-top:5px}

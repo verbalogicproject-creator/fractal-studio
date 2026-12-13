@@ -122,6 +122,28 @@ test("Playlist WAV follows the numbered strip and uses a bounded native audio pl
 
 });
 
+test("muting an audio clip keeps other clips on its FX strip audible and is undoable", async () => {
+  const { app, catalogue } = await fixture();
+  const hash = "b".repeat(64);
+  const edit = (key: string, commands: Command[]) => app.execute({ projectId: "nativeSong",
+    expectedRevision: app.snapshot().revision, operation: "edit", key, label: key, commands });
+  const audio = { mixerId: "master", sourceBpm: 145, sourceLength: 7680 };
+  await edit("clips", [
+    { type: "media.add", args: { id: "wav", path: `media/${hash}.wav`, sha256: hash, availability: "available", licence: "test", provenance: "Fixture" } },
+    ...["original", "stem"].map((id, i) => ({ type: "placement.add" as const, args: { id, kind: "audio" as const,
+      laneId: "lane", contentId: "wav", start: i * 960, duration: 960, offset: 0, audio } })),
+  ]);
+  const paths = new Map([[hash, "/prepared/fixture.f32"]]);
+  assert.equal(compileProject(app.snapshot(), catalogue, 1, paths).audio?.length, 2);
+  await edit("mute", [{ type: "audio.mute", args: { placementId: "original", muted: true } }]);
+  const remaining = compileProject(app.snapshot(), catalogue, 1, paths).audio;
+  assert.equal(remaining?.length, 1);
+  assert.ok(remaining![0].start > 0);
+  await app.execute({ projectId: "nativeSong", expectedRevision: app.snapshot().revision, operation: "undo",
+    key: "undo-audio-mute", label: "Undo", commands: [] });
+  assert.equal(compileProject(app.snapshot(), catalogue, 1, paths).audio?.length, 2);
+});
+
 test("FM Synth Pro preserves 8-voice allocation, oldest-voice stealing, and chorus parameter", async () => {
   const { app, catalogue } = await fixture(), project = app.snapshot();
   const fmDef = JSON.parse(await readFile(new URL("../../../instruments-plugins/fm/definition.json", import.meta.url), "utf8"));

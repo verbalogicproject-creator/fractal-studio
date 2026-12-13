@@ -92,8 +92,12 @@ async function verifyWav<T>(path: string, expected: string | undefined,
   } finally { await file.close(); }
 }
 
+export async function inspectPlaylistFile(path: string, expected?: string) {
+  return verifyWav(path, expected, async (_file, _layout, wav) => wav);
+}
+
 export async function inspectPlaylistWav(directory: string, hash: string) {
-  return verifyWav(join(directory, playlistFilename(hash)), hash, async (_file, _layout, wav) => wav);
+  return inspectPlaylistFile(join(directory, playlistFilename(hash)), hash);
 }
 
 export async function inspectSongTake(path: string) {
@@ -136,7 +140,7 @@ export async function collectPlaylistWav(directory: string, source: AsyncIterabl
       }
     }
     await pipeline(Readable.from(bounded(), { objectMode: false }), createWriteStream(temporary, { flags: "wx", mode: 0o600 }));
-    const wav = await verifyWav(temporary, expected, async (_file, _layout, wav) => wav);
+    const wav = await inspectPlaylistFile(temporary, expected);
     validate?.(wav);
     const filename = playlistFilename(wav.sha256);
     try { await link(temporary, join(directory, filename)); }

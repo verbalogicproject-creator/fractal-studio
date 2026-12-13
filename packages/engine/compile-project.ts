@@ -35,7 +35,7 @@ export function compileProject(value: Project, catalogue: Catalogue, tailSeconds
   const endFrame = frameAt(p.end), frames = endFrame + latency + Math.max(1, Math.round(tailSeconds * 48000));
   require(frames <= 48000 * 60 * 30, "Song exceeds prototype duration bound");
   const audio: NonNullable<PreparedPlan["audio"]> = [];
-  for (const clip of p.placements) if (clip.kind === "audio") {
+  for (const clip of p.placements) if (clip.kind === "audio" && !("muted" in clip && clip.muted)) {
     const master = ordered.at(-1)!;
     const mixer = "audio" in clip ? mixerIndices.get(clip.audio.mixerId)! : mixerIndices.get(master.id)!;
     if (!sourceEnabled(ordered[mixer])) continue;

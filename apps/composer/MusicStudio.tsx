@@ -14,11 +14,47 @@ type Take = {
     tonality: { key: string; scale: string } | null };
   fit?: { frames?: number; downbeat?: number; reason?: string };
 };
-type Job = {
+type StemRole = "vocals" | "no_vocals" | "drums" | "bass" | "other";
+const stemsLabels: Record<StemRole, string> = { vocals: "Vocals", no_vocals: "Backing", drums: "Drums", bass: "Bass", other: "Other" };
+type JobStatus = {
   id: string; status: string; progress: number; message: string;
+};
+type MusicJob = JobStatus & {
   recipe: MusicDestination & { prompt: string; key: string; template: Template; bpm: number; caption: string; lyrics?: string; language?: string; songSeconds?: number };
   takes: Take[];
 };
+type StemJob = JobStatus & { stem: { source: { label: string; placementId?: string }; split: "two" | "four"; parts: { role: StemRole }[] } };
+type Job = MusicJob | StemJob;
+
+function StemCard({ job, busy, hasJobs, audition, place, cancel }: {
+  job: StemJob; busy: boolean; hasJobs: boolean; audition: (role: StemRole) => void;
+  place: (roles: StemRole[], muteOriginal: boolean) => void; cancel: () => void;
+}) {
+  const [excluded, setExcluded] = useState<StemRole[]>([]);
+  const [muteOriginal, setMuteOriginal] = useState(false);
+  const { source, split, parts } = job.stem;
+  const roles = parts.map(part => part.role).filter(role => !excluded.includes(role));
+  return <section className="music-job" aria-label={`Stems from ${source.label}`}>
+    <div className="music-job-title"><strong>{source.label} · {split === "two" ? "Vocals + Backing" : "Four stems"}</strong><span>{job.status}</span></div>
+    {job.message && <p>{job.message}</p>}
+    {!terminal.has(job.status) && <div className="music-buttons"><progress max={100} value={job.progress}/>
+      <button type="button" disabled={busy} onClick={cancel}>Cancel</button>
+    </div>}
+    {job.status === "done" && <>
+      {parts.map(({ role }) => <div className="music-stem-row" key={role}>
+        <label className="music-check"><input type="checkbox" checked={!excluded.includes(role)} onChange={event =>
+          setExcluded(event.target.checked ? excluded.filter(item => item !== role) : [...excluded, role])}/>{stemsLabels[role]}</label>
+        <button type="button" disabled={busy || hasJobs} onClick={() => audition(role)} aria-label={`Audition ${stemsLabels[role]}`}>Audition</button>
+      </div>)}
+      <div className="music-buttons">
+        {source.placementId && <label className="music-check"><input type="checkbox" checked={muteOriginal}
+          onChange={event => setMuteOriginal(event.target.checked)}/> Mute original clip</label>}
+        <button type="button" disabled={busy || !roles.length} onClick={() => place(roles, muteOriginal)}>Place selected stems</button>
+      </div>
+    </>}
+  </section>;
+}
+
 const languageNames = new Intl.DisplayNames(["en"], { type: "language" });
 const languageOptions = vocalLanguages.map(code => ({ code, label: languageNames.of(code) ?? code }))
   .sort((a, b) => a.label.localeCompare(b.label));
@@ -50,7 +86,7 @@ export function MusicStudio({ project, destination, close, api, placed, stopTran
   const firstBar = barAt(project.meter, target.start).number;
   const lastBar = barAt(project.meter, Math.max(target.start, target.end - 1)).number;
   const hasJobs = jobs.some(job => !terminal.has(job.status));
-  const takeJob = jobs.find(job => job.takes.some(take => take.id === selected));
+  const takeJob = jobs.find((job): job is MusicJob => "recipe" in job && job.takes.some(take => take.id === selected));
   const take = takeJob?.takes.find(take => take.id === selected);
 
   useEffect(() => setTarget(destination), [destination]);
@@ -108,15 +144,15 @@ export function MusicStudio({ project, destination, close, api, placed, stopTran
     audition.current = null;
     if (active && active.state !== "closed") await active.close();
   }
-  async function auditionSong(item: Take) {
+  async function auditionStream(path: string, volume: number) {
     void stopPreview();
     const audio = new Audio();
-    audio.volume = Math.min(1, 0.13 / Math.max(0.001, item.analysis.rms));
+    audio.volume = volume;
     songPlayer.current = audio;
     try {
       await stopTransport();
       if (songPlayer.current !== audio) return;
-      audio.src = audioPath(item, "raw");
+      audio.src = path;
       await audio.play();
     }
     catch (error) {
@@ -161,7 +197,7 @@ export function MusicStudio({ project, destination, close, api, placed, stopTran
       await placed(result.placementId, result.warning);
     });
   }
-  function reuse(job: Job, fixedSeed?: number) {
+  function reuse(job: MusicJob, fixedSeed?: number) {
     const r = job.recipe;
     setPrompt(r.prompt); setKey(r.key); setTemplate(r.template);
     setLyrics(r.lyrics ?? ""); setLanguage(r.language ?? "en"); setSongSeconds(r.songSeconds ?? 60);
@@ -214,6 +250,13 @@ export function MusicStudio({ project, destination, close, api, placed, stopTran
     <div className="music-takes">
       {jobs.length === 0 && <p>Generated takes appear here.</p>}
       {jobs.map(job => {
+        if ("stem" in job) return onlyFavorites ? null : <StemCard key={job.id} job={job} busy={busy} hasJobs={hasJobs}
+          audition={role => void act(() => auditionStream(`/api/music/stem-audio?jobId=${job.id}&role=${role}`, 0.75))}
+          place={(roles, muteOriginal) => void act(async () => {
+            const result = await api("music/stems/place", { ...expect, jobId: job.id, roles, muteOriginal });
+            await placed(result.placementId, result.warning);
+          })}
+          cancel={() => void act(async () => { await api("music/cancel", { projectId, jobId: job.id }); })}/>;
         const song = job.recipe.template === "vocal";
         const visible = job.takes.filter(take => !onlyFavorites || take.favorite);
         if (onlyFavorites && !visible.length) return null;
@@ -256,12 +299,17 @@ export function MusicStudio({ project, destination, close, api, placed, stopTran
                 x2={(selected === item.id ? downbeat : item.fit!.downbeat!) / item.analysis.seconds * item.analysis.peaks.length} y1={0} y2={32}/>}
             </svg>
             <div className="music-buttons">
-              <button type="button" disabled={busy || hasJobs} onClick={() => void act(() => song ? auditionSong(item) : auditionTake(item, false))}>Audition</button>
+              <button type="button" disabled={busy || hasJobs} onClick={() => void act(() => song ? auditionStream(audioPath(item, "raw"), Math.min(1, 0.13 / Math.max(0.001, item.analysis.rms))) : auditionTake(item, false))}>Audition</button>
               {item.fit?.frames ? <button type="button" disabled={busy || hasJobs} onClick={() => void act(() => auditionTake(item, false, true))}>Raw</button> : null}
               {!song && <button type="button" disabled={busy || hasJobs} onClick={() => void act(() => auditionTake(item, true))}>In context</button>}
               {item.fit?.frames ? <button type="button" disabled={busy} onClick={() => void place(item, "fitted")}>Place fitted</button> : null}
               <button type="button" disabled={busy} onClick={() => void place(item, "raw", song)}>{song ? "Place song (extend if needed)" : "Place as is"}</button>
             </div>
+            <details className="music-split"><summary>Split stems…</summary><div className="music-buttons">
+              {(["two", "four"] as const).map(split => <button type="button" key={split} disabled={busy} onClick={() => void act(async () => {
+                await api("music/split", { ...expect, takeId: item.id, mode: item.fit?.frames ? "fitted" : "raw", split });
+              })}>{split === "two" ? "Vocals + Backing" : "Four stems"}</button>)}
+            </div></details>
             {item.fit?.reason && <p>{item.fit.reason}</p>}
           </div>)}
         </section>;

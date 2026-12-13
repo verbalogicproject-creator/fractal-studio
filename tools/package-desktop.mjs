@@ -35,7 +35,7 @@ try {
   await mkdir(app, { recursive: true });
   await writeFile(join(app, "package.json"), JSON.stringify({ name: "fractal-daw", version, private: true, type: "module", main: "daw/apps/desktop/main.cjs" }));
   for (const file of ["main.cjs", "preload.cjs"]) await copy("daw/apps/desktop/" + file);
-  for (const file of ["composer-server.mjs", "composer-assets.mjs", "composer-music.mjs", "music-take-worker.mjs", "ace-arrangement.py", "composer-mcp-bridge.ts", "asset-analysis-worker.mjs", "fractal-mcp.ts"]) await copy("daw/tools/" + file);
+  for (const file of ["composer-server.mjs", "composer-assets.mjs", "composer-music.mjs", "music-take-worker.mjs", "ace-arrangement.py", "demucs-stems.py", "composer-mcp-bridge.ts", "asset-analysis-worker.mjs", "fractal-mcp.ts"]) await copy("daw/tools/" + file);
   await copy("daw/packages/engine", undefined, path => !path.endsWith(".test.ts"));
   await copy("daw/packages/project/src");
   await copy("module-sdk/src");

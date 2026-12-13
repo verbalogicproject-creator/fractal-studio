@@ -67,7 +67,7 @@ function ClipPreview({ project, clip, peaks }: { project: Project; clip: Placeme
   </svg>;
 }
 
-export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing, importAudio, stretchAvailable, setQuickEdit, playback, exportRange, showMixer, routeAudio, generate, dropTake }: {
+export function Playlist({ project, chosenId, range, busy, onRange, select, open, submit, menu, playTick, playing, importAudio, stretchAvailable, setQuickEdit, playback, exportRange, showMixer, routeAudio, splitStems, generate, dropTake }: {
   project: Project; chosenId?: string; range?: TimeRange; busy: boolean;
   onRange: (range?: TimeRange) => void; select: (clip: Placement, range?: TimeRange) => void; open: (clip: Placement) => void;
   submit: (commands: Command[], label: string, placementId?: string) => void; menu: Menu; playTick: number; playing: boolean;
@@ -78,6 +78,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
   exportRange: (range: TimeRange) => void;
   showMixer: (id: string) => void;
   routeAudio: (clip: Placement) => void;
+  splitStems?: (clip: Placement) => void;
   generate?: (range?: TimeRange, laneId?: string) => void;
   dropTake?: (id: string, mode: "raw" | "fitted", start: number, laneId?: string, extend?: boolean) => void;
 }) {
@@ -210,7 +211,12 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
     if (clip.kind === "pattern") return project.patterns.find(item => item.id === clip.contentId)!.name;
     if (clip.kind === "automation") return project.automation.find(item => item.id === clip.contentId)!.name;
     const source = media.get(clip.contentId);
-    return source?.provenance || project.lanes.find(lane => lane.id === clip.laneId)?.name || "WAV";
+    const fallback = project.lanes.find(lane => lane.id === clip.laneId)?.name || "WAV";
+    if (!source?.provenance) return fallback;
+    if (source.provenance.startsWith("{")) {
+      try { return JSON.parse(source.provenance).name ?? fallback; } catch { return source.provenance; }
+    }
+    return source.provenance;
   }
   function modify(gesture: Drag, clientX: number) {
     const { clip, mode } = gesture;
@@ -500,7 +506,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
             {range && <div className="timeline-selection" style={{ left: position(range.start), width: position(range.end - range.start) }}/>}
             {lane.clips.map(({ clip, row }) => {
               const shown = draft?.id === clip.id ? draft : clip, name = nameOf(clip);
-              const active = chosenId === clip.id;
+              const active = chosenId === clip.id, muted = "muted" in clip && clip.muted;
               const target = span(clip);
               const choose = () => { onRange(target); select(clip, target); };
               const mixerId = "audio" in clip ? clip.audio.mixerId : undefined;
@@ -512,7 +518,12 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
                     { label: "Open FX strip", run: () => showMixer(mixerId) },
                     { label: "Route to FX…", disabled: busy, run: () => routeAudio(clip) },
                   ] : []),
-                  ...("audio" in clip ? [crossfadeAction(clip)] : []),
+                  ...("audio" in clip ? [
+                    ...(splitStems ? [{ label: "Split stems…", disabled: busy, run: () => splitStems(clip) }] : []),
+                    { label: muted ? "Unmute clip" : "Mute clip", disabled: busy,
+                      run: () => submit([{ type: "audio.mute", args: { placementId: clip.id, muted: !muted } }], muted ? "Unmute clip" : "Mute clip") },
+                    crossfadeAction(clip),
+                  ] : []),
                   ...(clip.kind === "audio" ? [{ label: "Split here", run: () => splitAudio(clip, split),
                     disabled: busy || split <= clip.start || split >= clip.start + clip.duration }] : []),
                   { label: clip.kind === "automation" ? "Open automation" : "Open piano roll", run: () => open(clip), disabled: clip.kind === "audio" },
@@ -521,7 +532,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
                   { label: "Remove clip", run: () => submit([{ type: "placement.remove", args: { placementId: clip.id } }], "Remove clip"), disabled: busy },
                 ]);
               return <div key={clip.id} role="button" tabIndex={0} aria-label={`Select ${clip.id}`} title={name}
-                className={`playlist-clip clip-${clip.kind}${active ? " clip-selected" : ""}`}
+                className={`playlist-clip clip-${clip.kind}${active ? " clip-selected" : ""}${muted ? " clip-muted" : ""}`}
                 style={{ left: position(shown.start), width: position(shown.duration), top: row * 64 + 3 }}
                 onContextMenu={event => {
                   const lanes = event.currentTarget.parentElement!.getBoundingClientRect();
@@ -565,7 +576,7 @@ export function Playlist({ project, chosenId, range, busy, onRange, select, open
                     handlersAt(range?.start ?? clip.start + Math.floor(clip.duration / 2)).onKeyDown?.(event);
                   }
                 }}>
-                <span className="playlist-clip-label">{name}</span>
+                <span className="playlist-clip-label">{muted ? "Muted · " : ""}{name}</span>
                 <ClipPreview project={project} clip={shown} peaks={waveforms[media.get(clip.contentId)?.sha256 ?? ""]}/>
                 <span className="trim-handle" data-edge="left" aria-hidden="true"/>
                 <span className="trim-handle" data-edge="right" aria-hidden="true"/>

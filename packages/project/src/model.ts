@@ -74,6 +74,7 @@ export function clipSourceLength(audio: AudioPlacement): number {
   return Math.max(1, Math.round(audio.sourceLength * clipStretch(audio) / 100));
 }
 export const placementSchema = union(
+  object({ ...placementFields, kind: choice("audio"), audio: audioPlacement, muted: bool }),
   object({ ...placementFields, kind: choice("audio"), audio: audioPlacement }),
   object(placementFields),
 );

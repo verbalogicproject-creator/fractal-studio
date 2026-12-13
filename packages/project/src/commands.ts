@@ -219,6 +219,13 @@ export const commands = {
     clip.offset = start;
     clip.duration = Math.min(p.end - clip.start, length - start, Math.max(1, end - start));
   }),
+  "audio.mute": define("Mute a single Playlist audio clip without muting its FX strip", object({
+    placementId: id, muted: bool,
+  }), "placement", "placementId", (p, a) => {
+    const clip = find(p.placements, a.placementId);
+    if (!("audio" in clip)) fail("UNAVAILABLE", "Audio clip mute is unavailable");
+    Object.assign(clip, { muted: a.muted });
+  }),
   "audio.gain": define("Set audio clip gain before the mixer", object({
     placementId: id, gainDb: audioGainDb,
   }), "placement", "placementId", (p, a) => {

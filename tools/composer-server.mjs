@@ -20,7 +20,7 @@ import { automationGrid, frameAtTick, replaceTouch, splitAutomationPoint, tickAt
 import { barAt, meterSegments } from "../packages/engine/musical-grid.ts";
 import { createAssetLibrary, convertAudioUpload, withPlaylistAudio } from "./composer-assets.mjs";
 import { vocalLanguages } from "../packages/engine/music/vocal-languages.ts";
-import { createMusicStudio, musicRecipe } from "./composer-music.mjs";
+import { createMusicStudio, musicRecipe, stemLabels } from "./composer-music.mjs";
 import { createComposerMcp } from "./composer-mcp-bridge.ts";
 import { MAX_FRAME_BYTES } from "../packages/project/src/mcp.ts";
 import { clipStretch } from "../packages/project/src/model.ts";
@@ -30,7 +30,7 @@ import { compileProject, encodePlan, playlistWavKey } from "../packages/engine/c
 import { Context, ProjectService, commands, errorData, parseEnvelope, actions, entitySchema, array, discoverCommands, mixerChannelNumbers, MAX_FX_CHANNEL, isInsertBypassed, id, num, bool, str, object, choice, union, tick } from "../packages/project/src/index.ts";
 import { collectResidentWav, encodeNativeResident, loadResidentWav } from "../packages/engine/resident-wav-store.ts";
 import { missingSamples, openCollection, streamBundle } from "../packages/engine/composition-bundle.ts";
-import { collectPlaylistWav, inspectPlaylistWav, maxPlaylistWavBytes, playlistWavLayout, preparePlaylistPcm } from "../packages/engine/playlist-wav-store.ts";
+import { collectPlaylistWav, inspectPlaylistFile, inspectPlaylistWav, maxPlaylistWavBytes, playlistWavLayout, preparePlaylistPcm } from "../packages/engine/playlist-wav-store.ts";
 import { maxPlaylistWavSeconds, maxResidentWavBytes } from "../packages/engine/resident-wav.ts";
 import { encode, decode, loadProject, saveProject } from "../packages/project/src/persistence.ts";
 import { createModuleAuthority, initialState, toNormalized } from "../../module-sdk/src/index.ts";
@@ -173,7 +173,7 @@ async function withPreparedProject(project, work) {
       const hash = instrument.state.sampleSha256;
       media.set(hash, { hash, percent: 100, instrument: true });
     }
-    for (const clip of prepared.project.placements) if (clip.kind === "audio") {
+    for (const clip of prepared.project.placements) if (clip.kind === "audio" && !("muted" in clip && clip.muted)) {
       const hash = prepared.project.media.find(item => item.id === clip.contentId).sha256;
       const percent = "audio" in clip ? clipStretch(clip.audio) : 100;
       const key = playlistWavKey(hash, percent);
@@ -622,6 +622,11 @@ const musicCancel = object({ projectId: id, jobId: musicTake });
 const musicFavorite = object({ projectId: id, takeId: musicTake, favorite: bool });
 const musicFit = object({ projectId: id, takeId: musicTake, bpm: num(30, 300), downbeat: num(0, 28) });
 
+const stemRole = choice("vocals", "no_vocals", "drums", "bass", "other");
+const splitFields = { ...musicTarget, split: choice("two", "four") };
+const musicSplit = union(object({ ...splitFields, placementId: id }), object({ ...splitFields, takeId: musicTake, mode: choice("raw", "fitted") }));
+const musicPlaceStems = object({ ...musicTarget, jobId: musicTake, roles: array(stemRole, 4), muteOriginal: bool });
+
 function activeMusicProject(projectId, expectedRevision) {
   const project = app.snapshot();
   if (project.id !== projectId || (expectedRevision !== undefined && project.revision !== expectedRevision)) {
@@ -670,6 +675,84 @@ async function placeMusic(input) {
     return await importPlaylistWav(source, { projectId: input.projectId, revision: input.expectedRevision, start: input.start,
       mixerId, laneId: input.laneId || undefined, name, fit: input.extend === true ? "extend" : undefined, generated: { duration, frames: take.fit?.frames, provenance, licence: "ACE-Step 1.5 model (MIT); generated audio" } });
   } finally { source.destroy(); }
+}
+
+async function splitMusic(input) {
+  const project = activeMusicProject(input.projectId, input.expectedRevision);
+  if (input.placementId) {
+    const clip = project.placements.find(clip => clip.id === input.placementId && "audio" in clip);
+    const media = clip && project.media.find(record => record.id === clip.contentId);
+    if (!media || media.availability !== "available" || media.path !== `media/${media.sha256}.wav`) {
+      throw new Error("The Playlist source WAV is unavailable.");
+    }
+    const lane = project.lanes.find(lane => lane.id === clip.laneId);
+    return music.split(project, { placementId: clip.id, label: lane.name, start: clip.start,
+      sourcePath: resolve(residentDirectory, `${media.sha256}.wav`), sha256: media.sha256, licence: media.licence }, input.split);
+  }
+  const { job, take, path } = await music.take(project.id, input.takeId, input.mode);
+  const source = await inspectPlaylistFile(path);
+  return music.split(project, { takeId: take.id, mode: input.mode, label: `Generated take · ${take.seed}`, start: job.recipe.start,
+    ...(input.mode === "fitted" ? { duration: job.recipe.end - job.recipe.start, bpm: job.recipe.bpm } : {}),
+    sourcePath: path, sha256: source.sha256, licence: "ACE-Step 1.5 model (MIT); generated audio" }, input.split);
+}
+
+async function placeMusicStems(input) {
+  const project = activeMusicProject(input.projectId, input.expectedRevision);
+  const roles = [...new Set(input.roles)];
+  if (!roles.length || roles.length !== input.roles.length) throw new Error("Select one or more distinct stems.");
+  const parts = roles.map(role => music.stemPart(project.id, input.jobId, role));
+  const { stem } = parts[0].job;
+  const source = stem.source;
+  const original = source.placementId && project.placements.find(clip => clip.id === source.placementId && "audio" in clip);
+  const master = project.mixers.find(strip => strip.kind === "master");
+  if (source.placementId && (!original || !project.media.some(media => media.id === original.contentId && media.sha256 === stem.sourceSha256))) {
+    throw new Error("The original clip changed source. Split the current clip again.");
+  }
+  if (input.muteOriginal && !original) throw new Error("This source has no original Playlist clip to mute.");
+  const start = original?.start ?? source.start, offset = original?.offset ?? 0;
+  if (start >= project.end && !original) throw new Error("The original destination is outside the project.");
+  const bpm = project.tempo.findLast(point => point.tick <= start).bpm;
+  if (!original && source.duration && (bpm !== source.bpm || project.tempo.some(point => point.tick > start && point.tick < start + source.duration))) {
+    throw new Error("The tempo changed across this fitted take. Split its raw version or place it again at its original tempo.");
+  }
+  const duration = original?.duration ?? source.duration ?? Math.max(1, Math.ceil(stem.frames / stem.rate * bpm * project.ppq / 60));
+  const audio = original?.audio ?? { mixerId: master.id, sourceBpm: bpm, sourceLength: duration, gainDb: -6 };
+  const pendingMedia = new Map(project.media.map(media => [media.sha256, media.id]));
+  const commands = [], placements = [];
+  if (start + duration > project.end) {
+    const end = barAt(project.meter, start + duration - 1).end;
+    const { tempo, meter, sections, loop } = project;
+    commands.push({ type: "timeline.set", args: { tempo, meter, sections, loop, end } });
+  }
+  for (const { part } of parts) {
+    const stream = await music.stemAudio(project.id, input.jobId, part.role);
+    let collected;
+    try {
+      collected = await collectPlaylistWav(residentDirectory, stream, undefined, part.sha256);
+    } finally { stream.destroy(); }
+    const { filename, sample } = collected;
+    rememberWaveform(sample.sha256, Promise.resolve(sample));
+    const title = `${source.label} · ${stemLabels[part.role]}`.slice(0, 120);
+    let contentId = pendingMedia.get(sample.sha256);
+    if (!contentId) {
+      contentId = `media-${sample.sha256}`;
+      pendingMedia.set(sample.sha256, contentId);
+      commands.push({ type: "media.add", args: { id: contentId, path: `media/${filename}`, sha256: sample.sha256,
+        availability: "available", licence: source.licence, provenance: JSON.stringify({ name: title, operation: "Demucs separation",
+          role: part.role, sourceSha256: stem.sourceSha256, takeId: source.takeId, placementId: source.placementId, worker: stem.provenance }) } });
+    }
+    const key = randomUUID(), laneId = `lane-${key}`, placementId = `audio-${key}`;
+    commands.push({ type: "lane.add", args: { id: laneId, name: title } },
+      { type: "placement.add", args: { id: placementId, laneId, contentId, kind: "audio", start, duration, offset, audio } });
+    placements.push(placementId);
+  }
+  if (input.muteOriginal) commands.push({ type: "audio.mute", args: { placementId: original.id, muted: true } });
+  await releaseTouch();
+  if (native && !native.dead) { nativeStatus = await native.send("pause"); preparedRevision = -1; }
+  const receipt = await app.execute({ projectId: project.id, expectedRevision: project.revision, key: `stems-${randomUUID()}`,
+    label: "Place aligned stems", operation: "edit", commands });
+  try { await persist(); } catch (error) { warning = `Stems kept in memory: ${error.message}`; }
+  return { ...receipt, placementId: placements[0], placementIds: placements, warning };
 }
 
 async function withMcpInbox(file, extension, consume) {
@@ -770,13 +853,15 @@ function composerTools() {
   };
   return [
     ...(music ? [
-      tool("music.capabilities", "Read the local Music Generation Studio modes.", object({}), () => ({ model: "ACE-Step 1.5 Turbo", modes: ["instrumental", "vocal-draft"], vocalSeconds: [60, 90], fitted: Boolean(stretch), qualified: false }), true),
+      tool("music.capabilities", "Read the local Music Generation Studio modes.", object({}), () => ({ model: "ACE-Step 1.5 Turbo", modes: ["instrumental", "vocal-draft", "stems"], vocalSeconds: [60, 90], fitted: Boolean(stretch), qualified: false }), true),
       tool("music.jobs", "Read generation progress and retained takes for the current project.", object({}), () => music.list(current().id), true),
       tool("music.plan", "Preview exactly how a musical brief and current Playlist range map to ACE-Step. Resolve the range and role, draft a concrete musical prompt, then call this read-only tool before generating. It does not load any model.", musicSubmit, planMusic, true),
       tool("music.generate", "Queue an instrumental take for a Playlist range or a vocal draft with exact lyrics, vocal language and a duration of 60–90 seconds. Use seed random or a fixed seed. Generation does not edit the Playlist.", musicSubmit, submitMusic),
       tool("music.cancel", "Cancel a generation job in the open project.", musicCancel, input => music.cancel(activeMusicProject(input.projectId).id, input.jobId)),
       tool("music.favorite", "Mark or unmark a saved take as a favorite in this project.", musicFavorite, input => music.favorite(activeMusicProject(input.projectId).id, input.takeId, input.favorite)),
       tool("music.fit", "Refit a take using its source BPM and manually marked downbeat in seconds.", musicFit, input => music.fit(activeMusicProject(input.projectId).id, input.takeId, input.bpm, input.downbeat)),
+      tool("music.split", "Separate a generated take or Playlist audio clip into vocals and backing or four stems.", musicSplit, splitMusic),
+      tool("music.stems.place", "Place selected separated stems on aligned Playlist tracks with optional original clip mute.", musicPlaceStems, placeMusicStems),
       tool("music.place", "Collect a saved generated take at a Playlist tick and FX strip in one undoable edit.", musicPlace, placeMusic),
     ] : []),
     tool("state", "Read the active Composer session, revision, selection, undo and numbered FX strips.", object({}), session, true),
@@ -936,6 +1021,12 @@ async function handle(request, response) {
     return json(response, 200, { peaks });
   }
   if (music && request.method === "GET" && request.url === "/api/music/jobs") return json(response, 200, music.list(app.snapshot().id));
+  if (music && request.method === "GET" && request.url.startsWith("/api/music/stem-audio?")) {
+    const query = new URL(request.url, origin).searchParams;
+    const source = await music.stemAudio(app.snapshot().id, musicTake.parse(query.get("jobId")), stemRole.parse(query.get("role")));
+    response.writeHead(200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
+    return pipeline(source, response);
+  }
   if (music && request.method === "GET" && request.url.startsWith("/api/music/audio?")) {
     const query = new URL(request.url, origin).searchParams;
     const mode = choice("raw", "fitted").parse(query.get("mode"));
@@ -1009,6 +1100,8 @@ async function handle(request, response) {
       return json(response, 200, { opened: true, warning });
     }
     const input = JSON.parse((await readBody(request, 4 * 1024 * 1024)).toString("utf8"));
+    if (music && url.pathname === "/api/music/split") return json(response, 202, await splitMusic(musicSplit.parse(input)));
+    if (music && url.pathname === "/api/music/stems/place") return json(response, 200, await placeMusicStems(musicPlaceStems.parse(input)));
     if (music && url.pathname === "/api/music/generate") return json(response, 202, await submitMusic(musicSubmit.parse(input)));
     if (music && url.pathname === "/api/music/place") return json(response, 200, await placeMusic(musicPlace.parse(input)));
     if (music && url.pathname === "/api/music/cancel") {

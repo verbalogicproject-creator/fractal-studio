@@ -1,3 +1,13 @@
+# Milestone 3 — Demucs stem separation
+
+The [stem preview](http://127.0.0.1:5267) and
+`~/.local/bin/fractal-daw-stem-studio` open **Signals at Dawn** with the source
+clip muted and a separated vocal over Fractal Kick and Psy Bass.
+The two- and four-part splits matched source rate and frame count. The
+Playlist menu supports audition, selected placement and per-clip mute.
+The browser, sandboxed desktop, MCP and offline portable export passed.
+[Stem test guide](docs/music-generation-preview.md#split-stems)
+
 # Milestone 3 — ACE vocal song drafts
 
 The [vocal preview](http://127.0.0.1:5265) and

@@ -67,6 +67,43 @@ The worker and project preserve the submitted words. Sung word accuracy and
 musical quality are part of listening. The 75-second option and additional
 languages have no separate real-model receipt.
 
+## Split stems
+
+Open [the stem preview](http://127.0.0.1:5267) or run
+`~/.local/bin/fractal-daw-stem-studio`. Right-click a Playlist audio clip and
+choose **Split stems…**, or open **Split stems…** on a generated take in
+Music Generation. Choose **Vocals + Backing** or the four-part split.
+Audition each result in the Studio, tick the parts to keep, and use
+**Place selected stems**. Enable **Mute original clip** to replace its playback
+without muting the FX strip or other clips. Undo restores the original
+clip along with removing all newly placed lanes.
+
+Demucs uses the source file, with an upper limit of 120 seconds per split.
+When placing from a Playlist clip the new parts inherit its current start,
+trim, fade, gain, stretch and FX route. Individual stems can be rerouted from
+their Playlist menus. Demucs separation uses the original media before
+channel effects. Outputs are float WAVs with the same sample rate and frame
+count as the source, and provenance tracks the original media hash and the
+chosen model. The Studio saves the source and results under the same local
+project and media rules as generation. MCP exposes `fractal.live.music.split`
+and `fractal.live.music.stems.place`.
+
+The isolated worker uses Demucs 4.1.0 and the pinned `htdemucs_ft` checkpoint
+bag in `ai-music/demucs/weights`. The worker validates all four weights and
+the bag configuration before loading them. Model files stay outside Git
+and inference uses the local copy. The separation uses six-second segments,
+25% overlap, a single worker and no random shifts. [Demucs API](https://github.com/facebookresearch/demucs/blob/main/docs/api.md)
+
+Both modes split the 60-second **Signals at Dawn** draft into parts of
+2,880,000 frames at 48 kHz. Peak allocated CUDA memory was 558 MiB in these
+runs. One edit placed four aligned stems and muted the original. Undo restored
+its playback. Browser and sandboxed desktop checks covered the menu,
+streaming audition, subset placement and undo. The collected eight-bar
+vocal with Fractal Kick and Psy Bass reopened and exported byte-for-byte
+without Demucs. Listen to the isolated voice and room left for new
+instruments in `~/Downloads/Fractal-Music-Generation-Studio/Signals-at-Dawn-Stems/`.
+Separation bleed and musical fit remain for the listening pass.
+
 ## Launch options
 
 Run `~/.local/bin/fractal-daw-music-studio` for the local desktop copy or open
@@ -99,8 +136,7 @@ Raw/fitted WAVs and the native four-bar arrangement mix are under
 
 The separate fixture walkthrough covered browser audition, generated media
 placement, live MCP discovery and take list, undo, and byte-identical portable
-reopen/export with the worker absent. The seeded shift comparison, GGUF evaluation, MiniMax, context edits, and
-Demucs stem placement remain open. Owner listening and Windows are separate.
+reopen/export with the worker absent. The seeded shift comparison, GGUF evaluation, MiniMax and context edits remain open. Owner listening and Windows are separate.
 
 
 The recorded qualification used the following local ACE-Step checkpoint

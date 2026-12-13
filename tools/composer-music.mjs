@@ -7,8 +7,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { barAt } from "../packages/engine/musical-grid.ts";
 import { vocalLanguages } from "../packages/engine/music/vocal-languages.ts";
+import { inspectPlaylistFile } from "../packages/engine/playlist-wav-store.ts";
 import { frameAtTick } from "../packages/engine/automation.ts";
 
+export const stemsModes = {
+  two: ["vocals", "no_vocals"],
+  four: ["vocals", "drums", "bass", "other"],
+};
+export const stemLabels = { vocals: "Vocals", no_vocals: "Backing", drums: "Drums", bass: "Bass", other: "Other" };
 export const musicModelRoot = "/run/media/eyaln/Drive D/RAG-pipeline/models/ai-music";
 const token = /^[a-f0-9-]{36}$/;
 const finished = new Set(["done", "failed", "cancelled"]);
@@ -61,17 +67,20 @@ async function activateBroker(donor, root, data, profile) {
   const load = file => import(pathToFileURL(resolve(donor, "packages/gpu/src", file)).href);
   const [{ createBroker }, { createModelTable }] = await Promise.all([load("broker.ts"), load("models.ts")]);
   const models = createModelTable(root);
-  await lstat(models["ace-turbo"].python);
+  await lstat(models[profile === "stems" ? "demucs" : "ace-turbo"].python);
   const helperRoot = resolve(donor, "packages/gpu/python");
-  const script = fileURLToPath(new URL("./ace-arrangement.py", import.meta.url));
+  const separating = profile === "stems";
+  const script = fileURLToPath(new URL(separating ? "./demucs-stems.py" : "./ace-arrangement.py", import.meta.url));
   const helperSha256 = createHash("sha256").update(await readFile(script)).digest("hex");
   const modelDirectory = resolve(root, "ace-step/checkpoints");
   const checkpoints = ["acestep-v15-turbo", "Qwen3-Embedding-0.6B", "vae"];
   models["ace-turbo"] = { ...models["ace-turbo"], script, memoryGiB: 12, swapGiB: 4, vramGiB: profile === "vocal" ? 9 : 8, idleMs: 250 };
+  if (separating) models.demucs = { ...models.demucs, script, memoryGiB: 8, vramGiB: 3, idleMs: 250 };
   const broker = createBroker({ dataDir: data, models, env: {
     STUDIO_AI_MUSIC: root, FRACTAL_GPU_HELPER_ROOT: helperRoot, FRACTAL_MUSIC_JOB_ROOT: resolve(data, "music-jobs"), FRACTAL_ACE_PROFILE: profile, HF_HUB_OFFLINE: "1", TRANSFORMERS_OFFLINE: "1", OMP_NUM_THREADS: "2",
   }, spawn: (command, args, options) => spawn("flock", ["-n", "-F", "/tmp/fractal-heavy.lock", command, ...args], options) });
-  return { broker, provenance: { helperSha256, modelDirectory, checkpoints, steps: 8, shift: 1, planner: false, runtime: profile === "vocal" ? "PyTorch CUDA DiT, encoder and VAE" : "PyTorch direct CUDA DiT" } };
+  return { broker, provenance: separating ? { helperSha256, runtime: "Demucs CUDA", model: "htdemucs_ft",
+    overlap: 0.25, segmentSeconds: 6, shifts: 0 } : { helperSha256, modelDirectory, checkpoints, steps: 8, shift: 1, planner: false, runtime: profile === "vocal" ? "PyTorch CUDA DiT, encoder and VAE" : "PyTorch direct CUDA DiT" } };
 }
 
 export async function createMusicStudio({ data, folder, worklet, donor, root = musicModelRoot, isAudioBusy, connect = activateBroker, availableRam = ramAvailable }) {
@@ -112,59 +121,67 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
     if (mode === "fitted" && !result.take.fit?.frames) throw new Error("Fit the take before using this version.");
     return { ...result, path: pathFor(takeId, mode) };
   }
-  async function generate(job) {
-    const r = job.recipe;
-    const vocal = r.template === "vocal";
+  async function useBroker(profile) {
     await mkdir(folder, { recursive: true });
     for (const dir of [folder, directory]) {
       const disk = await statfs(dir);
       if (disk.bavail * disk.bsize < 512 * 1024 ** 2) throw new Error("Generation needs at least 512 MiB of free output space.");
     }
-    const profile = vocal ? "vocal" : "loop";
     if (connection && currentProfile !== profile) {
       await connection.broker.close();
       connection = undefined;
     }
     connection ??= await connect(donor, root, data, profile);
     currentProfile = profile;
-    const { broker, provenance } = connection;
+    return connection;
+  }
+  async function runGpu(job, broker, request) {
+    if (closed || job.status === "cancelled") return undefined;
+    if (!(availableRam() >= minRam)) throw new Error("This job needs 8 GiB of available RAM.");
+    const gpu = broker.submit(request, { tag: { projectId: job.projectId, musicJobId: job.id } });
+    const result = await new Promise(resolve => {
+      let stoppedForRam = false;
+      const finish = value => {
+        clearInterval(watch);
+        clearTimeout(timeout);
+        unsubscribe();
+        activeGpu = undefined;
+        resolve(stoppedForRam ? { status: "failed", error: "The GPU worker stopped at the 8 GiB available-RAM floor." } : value);
+      };
+      const update = value => {
+        if (value.id !== gpu.id) return;
+        if (finished.has(value.status)) return finish(value);
+        if (job.status !== "cancelled") {
+          job.status = value.status;
+          job.progress = Math.round((job.takes.length + value.progress) / (job.seeds?.length ?? 1) * 100);
+          job.message = value.reason || value.stage || value.status;
+        }
+      };
+      const unsubscribe = broker.onJob(update);
+      const watch = setInterval(() => {
+        if (!stoppedForRam && ["loading", "running"].includes(broker.get(gpu.id)?.status) && !(availableRam() >= minRam)) {
+          stoppedForRam = true;
+          broker.cancel(gpu.id);
+        }
+      }, 500);
+      const timeout = setTimeout(() => broker.cancel(gpu.id), 480000);
+      activeGpu = gpu.id;
+      update(broker.get(gpu.id) ?? gpu);
+    });
+    if (result.status === "cancelled" || job.status === "cancelled") { job.status = "cancelled"; return undefined; }
+    if (result.status !== "done") throw new Error(result.error || "The GPU worker failed.");
+    return { gpu, result };
+  }
+  async function generate(job) {
+    const r = job.recipe, vocal = r.template === "vocal";
+    const { broker, provenance } = await useBroker(vocal ? "vocal" : "loop");
     for (const seed of job.seeds) {
-      if (closed || job.status === "cancelled") return;
-      if (!(availableRam() >= minRam)) throw new Error("Generation needs 8 GiB of available RAM.");
       const takeId = randomUUID();
-      const request = { task: "text2music", caption: r.caption, seconds: r.seconds, bpm: r.bpm, key: r.key || undefined, seed, instrumental: !vocal };
-      const gpu = broker.submit(request, { tag: { projectId: job.projectId, musicJobId: job.id } });
-      const result = await new Promise(resolve => {
-        let stoppedForRam = false;
-        const finish = value => {
-          clearInterval(watch);
-          clearTimeout(timeout);
-          unsubscribe();
-          activeGpu = undefined;
-          resolve(stoppedForRam ? { status: "failed", error: "ACE stopped at the 8 GiB available-RAM floor." } : value);
-        };
-        const update = value => {
-          if (value.id !== gpu.id) return;
-          if (finished.has(value.status)) return finish(value);
-          if (job.status !== "cancelled") {
-            job.status = value.status;
-            job.progress = Math.round((job.takes.length + value.progress) / job.seeds.length * 100);
-            job.message = value.reason || value.stage || value.status;
-          }
-        };
-        const unsubscribe = broker.onJob(update);
-        const watch = setInterval(() => {
-          if (!stoppedForRam && ["loading", "running"].includes(broker.get(gpu.id)?.status) && !(availableRam() >= minRam)) {
-            stoppedForRam = true;
-            broker.cancel(gpu.id);
-          }
-        }, 500);
-        const timeout = setTimeout(() => broker.cancel(gpu.id), 480000);
-        activeGpu = gpu.id;
-        update(broker.get(gpu.id) ?? gpu);
-      });
-      if (result.status === "cancelled" || job.status === "cancelled") { job.status = "cancelled"; return; }
-      if (result.status !== "done") throw new Error(result.error || "The GPU worker failed.");
+      const request = { task: "text2music", caption: r.caption, seconds: r.seconds, bpm: r.bpm,
+        key: r.key || undefined, seed, instrumental: !vocal };
+      const run = await runGpu(job, broker, request);
+      if (!run) return;
+      const { gpu, result } = run;
       const source = result.files.find(file => file.role === "main")?.path;
       const expectedSource = resolve(data, "gpu/outputs", gpu.id, "main.wav");
       if (source !== expectedSource || !(await lstat(source)).isFile()) throw new Error("The worker did not return its local WAV.");
@@ -191,6 +208,35 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
       }
     }
   }
+  const partPath = (jobId, role) => resolve(folder, `Fractal-${jobId}-${role}.wav`);
+  async function separate(job) {
+    const { broker, provenance } = await useBroker("stems");
+    const { sourcePath, sha256 } = job.stem.source;
+    const source = await inspectPlaylistFile(sourcePath, sha256);
+    if (source.frames > source.rate * 120) throw new Error("Stem separation supports up to 120 seconds per source.");
+    const staging = resolve(directory, `${job.id}-source.wav`);
+    try {
+      // Use the same bytes that were validated, even if a take is refitted while waiting.
+      await copyFile(sourcePath, staging, constants.COPYFILE_EXCL);
+      await inspectPlaylistFile(staging, source.sha256);
+      const run = await runGpu(job, broker, { task: "stems", src: staging, ...(job.stem.split === "two" ? { two: "vocals" } : {}) });
+      if (!run) return;
+      const { gpu, result } = run;
+      const staged = [];
+      for (const role of stemsModes[job.stem.split]) {
+        const file = result.files.find(file => file.role === role);
+        const expected = resolve(data, "gpu/outputs", gpu.id, `${role}.wav`);
+        if (file?.path !== expected) throw new Error(`The worker did not return the ${stemLabels[role]} stem.`);
+        const info = await inspectPlaylistFile(expected);
+        if (info.frames !== source.frames || info.rate !== source.rate) throw new Error(`${stemLabels[role]} does not align with the source.`);
+        staged.push({ role, path: expected, sha256: info.sha256 });
+      }
+      if (closed || job.status === "cancelled") return;
+      for (const part of staged) await copyFile(part.path, partPath(job.id, part.role), constants.COPYFILE_EXCL);
+      job.stem = { ...job.stem, frames: source.frames, rate: source.rate, sourceSha256: source.sha256,
+        parts: staged.map(({ role, sha256 }) => ({ role, sha256 })), provenance: { ...provenance, ...result.meta } };
+    } finally { await unlink(staging).catch(error => { if (error.code !== "ENOENT") throw error; }); }
+  }
   function pump() {
     if (closed || running || isAudioBusy()) return;
     const job = [...jobs.values()].find(job => job.status === "queued");
@@ -198,7 +244,7 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
     running = job;
     work = (async () => {
       try {
-        await generate(job);
+        await (job.stem ? separate(job) : generate(job));
         await connection?.broker.unload();
         if (job.status !== "cancelled") {
           job.status = closed ? "cancelled" : "done";
@@ -217,20 +263,36 @@ export async function createMusicStudio({ data, folder, worklet, donor, root = m
   }
   const timer = setInterval(pump, 350);
   timer.unref();
+  async function enqueue(project, payload) {
+    if (closed) throw new Error("Music Generation Studio is closing.");
+    if ([...jobs.values()].filter(job => !finished.has(job.status)).length >= 4) throw new Error("The music queue is full.");
+    const job = { id: randomUUID(), projectId: project.id, created: new Date().toISOString(), status: "queued",
+      progress: 0, takes: [], message: isAudioBusy() ? "Waiting for the transport or export to finish." : "", ...payload };
+    await save(job);
+    jobs.set(job.id, job);
+    return job;
+  }
+  function stemPart(projectId, jobId, role) {
+    const job = get(projectId, jobId);
+    const part = job.status === "done" && job.stem?.parts.find(part => part.role === role);
+    if (!part) throw new Error("This stem is unavailable.");
+    return { job, part, path: partPath(job.id, part.role) };
+  }
   return {
     get busy() { return Boolean(running); },
     get pending() { return [...jobs.values()].some(job => job.status === "queued"); },
     async submit(project, input) {
-      if (closed) throw new Error("Music Generation Studio is closing.");
-      if ([...jobs.values()].filter(job => !finished.has(job.status)).length >= 4) throw new Error("The music queue is full.");
       const recipe = musicRecipe(project, input);
       const seeds = [recipe.seed ?? randomInt(2 ** 31)];
       if (recipe.alternatives === 2) seeds.push((seeds[0] + 1) % 2 ** 31);
-      const job = { id: randomUUID(), projectId: project.id, created: new Date().toISOString(), status: "queued",
-        progress: 0, recipe, seeds, takes: [], message: isAudioBusy() ? "Waiting for the transport or export to finish." : "" };
-      await save(job);
-      jobs.set(job.id, job);
-      return job;
+      return enqueue(project, { recipe, seeds });
+    },
+    async split(project, source, split) { return enqueue(project, { stem: { source, split, parts: [] } }); },
+    stemPart,
+    async stemAudio(projectId, jobId, role) {
+      const { path } = stemPart(projectId, jobId, role);
+      if (!(await lstat(path)).isFile()) throw new Error("The stem WAV is missing.");
+      return createReadStream(path, { flags: constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) });
     },
     list(projectId) { return [...jobs.values()].filter(job => job.projectId === projectId).reverse().slice(0, 25); },
     async cancel(projectId, jobId) {
